@@ -1,7 +1,7 @@
 package mediqueue.exception;
 
 /**
- * InvalidPatientException — Custom exception for patient validation errors.
+ * InvalidPatientException — Custom checked exception for patient validation errors.
  * 
  * Thrown when:
  *   - Patient name is empty or null
@@ -12,10 +12,12 @@ package mediqueue.exception;
  * Demonstrates:
  *   - Custom exception class
  *   - Extending Exception (checked exception)
- *   - Constructor with message
+ *   - serialVersionUID for proper serialization
  *   - 'throw' and 'throws' keywords
  */
 public class InvalidPatientException extends Exception {
+
+    private static final long serialVersionUID = 1L;
 
     /**
      * Creates an InvalidPatientException with a descriptive error message.
@@ -23,6 +25,6 @@ public class InvalidPatientException extends Exception {
      * @param message description of what validation failed
      */
     public InvalidPatientException(String message) {
-        super(message);     // Pass the message to Exception's constructor
+        super(message);
     }
 }

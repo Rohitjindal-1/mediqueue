@@ -44,6 +44,8 @@ import java.util.List;
  */
 public class HospitalDashboard extends JFrame implements HospitalService.ServiceUpdateListener {
 
+    private static final long serialVersionUID = 1L;
+
     // --- Color Theme Constants ---
     public static final Color COLOR_NAVY_BLUE    = Color.decode("#18364D");
     public static final Color COLOR_MEDICAL_TEAL = Color.decode("#087F8C");
@@ -779,6 +781,7 @@ public class HospitalDashboard extends JFrame implements HospitalService.Service
     // TABLE CELL RENDERERS
     // =========================================================================
     private static class UrgencyCellRenderer extends DefaultTableCellRenderer {
+        private static final long serialVersionUID = 1L;
         @Override
         public Component getTableCellRendererComponent(JTable table, Object value,
                                                        boolean isSelected, boolean hasFocus, int row, int column) {
@@ -803,6 +806,7 @@ public class HospitalDashboard extends JFrame implements HospitalService.Service
     }
 
     private static class StatusCellRenderer extends DefaultTableCellRenderer {
+        private static final long serialVersionUID = 1L;
         @Override
         public Component getTableCellRendererComponent(JTable table, Object value,
                                                        boolean isSelected, boolean hasFocus, int row, int column) {

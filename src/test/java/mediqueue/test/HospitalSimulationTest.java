@@ -4,6 +4,7 @@ import mediqueue.exception.InvalidPatientException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
 import mediqueue.model.PatientStatus;
+import mediqueue.model.TreatmentMode;
 import mediqueue.model.Urgency;
 import mediqueue.queue.HospitalQueue;
 import mediqueue.threads.DoctorWorker;
@@ -16,22 +17,23 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * HospitalSimulationTest — Standalone automated test verification suite.
- * Tests multithreading, priority queue ordering, concurrency, CSV export, and exception handling.
+ * Tests multithreading, priority queue ordering, concurrency, manual completion mode, CSV export, and exception handling.
  */
 public class HospitalSimulationTest {
 
     public static void main(String[] args) {
         System.out.println("============================================================");
-        System.out.println("  MediQueue V1.0 — Multithread & Logic Test Suite");
+        System.out.println("  MediQueue V1.0 -- Multithread & Logic Test Suite");
         System.out.println("============================================================");
 
         int passed = 0;
-        int total = 5;
+        int total = 6;
 
         if (testValidation()) passed++;
         if (testQueuePriorityOrdering()) passed++;
         if (testNoDuplicateAssignmentsAndConcurrency()) passed++;
         if (testDoctorWaitAndWakeup()) passed++;
+        if (testManualModeCoordination()) passed++;
         if (testCSVExport()) passed++;
 
         System.out.println("\n------------------------------------------------------------");
@@ -104,7 +106,7 @@ public class HospitalSimulationTest {
             System.out.println("PASSED");
             return true;
         } else {
-            System.out.println("FAILED (Dequeued: " + first.getUrgency() + ", " + second.getUrgency() + ", " + third.getUrgency() + ")");
+            System.out.println("FAILED");
             return false;
         }
     }
@@ -133,7 +135,7 @@ public class HospitalSimulationTest {
                     assignedIds.add(p.getPatientId());
                     treatedCount.incrementAndGet();
                     try {
-                        Thread.sleep(10); // rapid simulation
+                        Thread.sleep(5);
                     } catch (InterruptedException ignored) {}
 
                     if (treatedCount.get() >= patientCount) {
@@ -152,7 +154,6 @@ public class HospitalSimulationTest {
             } catch (InterruptedException ignored) {}
         }
 
-        // Check for duplicates
         long uniqueCount = assignedIds.stream().distinct().count();
         boolean pass = (treatedCount.get() == patientCount) && (uniqueCount == patientCount);
 
@@ -172,22 +173,21 @@ public class HospitalSimulationTest {
         AtomicInteger step = new AtomicInteger(0);
 
         Thread consumer = new Thread(() -> {
-            step.set(1); // waiting
+            step.set(1);
             Patient p = queue.getNextPatient("TestDoctor");
             if (p != null && p.getPatientId() == 999) {
-                step.set(2); // woke up and got patient
+                step.set(2);
             }
         });
         consumer.start();
 
         try {
-            Thread.sleep(100); // let consumer enter wait()
+            Thread.sleep(100);
             if (step.get() != 1) {
                 System.out.println("FAILED (Thread didn't enter wait)");
                 return false;
             }
 
-            // Produce patient -> should call notifyAll()
             queue.addPatient(new Patient(999, "Late Patient", 28, "Fever", Urgency.EMERGENCY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null));
 
             consumer.join(1000);
@@ -195,14 +195,64 @@ public class HospitalSimulationTest {
                 System.out.println("PASSED");
                 return true;
             } else {
-                System.out.println("FAILED (Doctor failed to wake up)");
+                System.out.println("FAILED");
                 return false;
             }
         } catch (InterruptedException e) {
-            System.out.println("FAILED (Interrupted)");
+            System.out.println("FAILED");
             return false;
         } finally {
             queue.shutdown();
+        }
+    }
+
+    // Test 8: Manual Mode Coordination (Zero busy-waiting with wait/notifyAll)
+    private static boolean testManualModeCoordination() {
+        System.out.print("[TEST 8] Manual Mode Thread Coordination (wait/notifyAll)... ");
+        HospitalQueue queue = new HospitalQueue();
+        Doctor doc = new Doctor("Manual Doc", 40);
+        Patient p = new Patient(555, "Manual Patient", 35, "Pain", Urgency.EMERGENCY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
+        queue.addPatient(p);
+
+        DoctorWorker worker = new DoctorWorker(doc, queue, null, TreatmentMode.MANUAL);
+        Thread docThread = new Thread(worker, "Test-Manual-Doc-Thread");
+        docThread.start();
+
+        try {
+            Thread.sleep(200); // Give time for worker to dequeue patient and enter manualCompletionLock.wait()
+
+            // Verify doctor is now IN_TREATMENT and patient is assigned
+            boolean inTreatment = !doc.isAvailable() && doc.getCurrentPatient() != null
+                    && doc.getCurrentPatient().getStatus() == PatientStatus.IN_TREATMENT;
+
+            if (!inTreatment) {
+                System.out.println("FAILED (Doctor did not transition to IN_TREATMENT)");
+                queue.shutdown();
+                worker.signalManualCompletion();
+                return false;
+            }
+
+            // Signal manual completion
+            worker.signalManualCompletion();
+            Thread.sleep(200);
+
+            // Verify doctor has transitioned to COMPLETED and is now AVAILABLE
+            boolean completed = doc.isAvailable() && doc.getCurrentPatient() == null
+                    && p.getStatus() == PatientStatus.COMPLETED;
+
+            queue.shutdown();
+            docThread.join(1000);
+
+            if (completed) {
+                System.out.println("PASSED");
+                return true;
+            } else {
+                System.out.println("FAILED (Doctor did not complete treatment after signal)");
+                return false;
+            }
+        } catch (InterruptedException e) {
+            System.out.println("FAILED");
+            return false;
         }
     }
 

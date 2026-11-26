@@ -2,72 +2,87 @@
 
 > **Tagline:** Prioritize Care. Optimize Queues.  
 > **Course:** Programming in Java (B.E. Computer Science Engineering, Chitkara University)  
-> **Milestone:** Project Evaluation Milestone 1  
+> **Evaluation Mode:** Terminal-based Core Java Application with MySQL & JDBC  
 
 ---
 
 ## 📌 Problem Statement
 
-In standard hospital outpatient and emergency wings, manual queue handling leads to severe bottlenecks, chaotic patient distribution, and delays in addressing critical emergencies. 
+In standard hospital outpatient and emergency departments, manual queue handling creates severe bottlenecks, chaotic patient distribution, and life-threatening delays in addressing critical emergencies.
 
-**MediQueue V1.0** solves this with a priority-driven, multithreaded application where patients are registered into urgency queues (`EMERGENCY`, `PRIORITY`, `NORMAL`) and three simulated doctor threads concurrently attend to them following strict medical urgency protocols.
-
----
-
-## 🌟 Modes of Operation
-
-MediQueue supports **two execution modes**:
-
-1. **Interactive Terminal CLI Mode (Default):**
-   - Runs directly in Command Prompt / PowerShell without needing any graphical display.
-   - Interactive numbered menu to register patients, view ASCII queue summaries, monitor live doctor thread states, search records, export CSV, and run live multithreading demos.
-   - Shows live timestamped logs of thread synchronization (`wait()`, `notifyAll()`, `Thread.sleep()`).
-2. **Java Swing GUI Mode (Optional):**
-   - Clean, professional healthcare desktop dashboard with color-coded live cards and tables.
+**MediQueue V1.0** provides a priority-driven, multithreaded desktop terminal application where patients are registered into urgency queues (`EMERGENCY`, `PRIORITY`, `NORMAL`) and three simulated doctor threads concurrently attend to them following strict medical urgency protocols.
 
 ---
 
-## 🌟 Key Features
+## 🌟 Terminal Application Overview
 
-1. **Patient Registration & Validation:**
-   - Captures Patient Name, Age, Symptoms, and Urgency Category.
-   - Input validation using custom `InvalidPatientException`.
-   - Generates auto-incremented primary keys via MySQL.
+MediQueue V1.0 runs directly in the VS Code terminal / PowerShell using clean, standard ASCII formatting:
 
-2. **Three-Tier Priority Queueing:**
-   - Separate FIFO queues for `EMERGENCY`, `PRIORITY`, and `NORMAL`.
-   - Priority rule: **EMERGENCY > PRIORITY > NORMAL**.
-   - Thread-safe atomic dequeueing preventing duplicate assignments.
+```text
+========================================================================
+     MediQueue V1.0 -- Hospital Emergency & Queue Management System     
+                Prioritize Care. Optimize Queues.                       
+========================================================================
+Database Status : CONNECTED (MySQL mediqueue_db) / OFFLINE (Fallback)
+Active Doctors  : Dr. Sharma (Doc 1), Dr. Verma (Doc 2), Dr. Patel (Doc 3)
+========================================================================
 
-3. **Autonomous Doctor Simulation (Multithreading):**
-   - Exactly three doctor threads (`Doctor 1`, `Doctor 2`, `Doctor 3`) running concurrently.
-   - Producer-consumer pattern: Doctor threads automatically sleep (`wait()`) when queues are empty and awaken (`notifyAll()`) upon new patient arrival.
-   - Configurable treatment simulation time (`Thread.sleep()`).
+Select Treatment Simulation Mode:
+  [1] Automatic Mode  : 30-second treatment delay using Thread.sleep()
+  [2] Manual Mode     : Doctors stay IN_TREATMENT until manually completed (Option 8)
+Enter mode choice (1 or 2) [Default: 1]:
+```
 
-4. **Persistence & Crash Recovery (JDBC):**
-   - Full MySQL integration using short-lived connections and `PreparedStatement`.
-   - Automatic startup recovery: Unfinished `IN_TREATMENT` records from previous crashed sessions are reset to `WAITING` and restored to the queues in registration order.
-
-5. **Reporting & File Handling:**
-   - Single-click CSV export of all patient records with RFC 4180 escaping.
+### Main Menu Options (1 to 9):
+```text
+======================== MAIN MENU ========================
+  [1] Register New Patient
+  [2] View Waiting Queues and Summary
+  [3] View Live Doctor Status
+  [4] View All Patient Records and Treatment History
+  [5] Search Patient by Name or ID
+  [6] Export Patient Records to CSV
+  [7] Run Automated Multithreading and Priority Demo
+  [8] Complete Treatment Manually (Manual Mode)
+  [9] Exit Application
+===========================================================
+```
 
 ---
 
-## 🛠️ Java OOP & Syllabus Concepts Demonstrated
+## ⚙️ Treatment Simulation Modes
 
-| Syllabus Concept | Implementation in MediQueue |
+At startup, the operator chooses between two simulation modes:
+
+1. **Mode 1: Automatic Mode (30-second Timer):**
+   - Each doctor simulates care using `Thread.sleep(30000)` (30 seconds).
+   - The patient lifecycle strictly follows: `WAITING` -> `IN_TREATMENT` -> `COMPLETED`.
+   - After 30 seconds finish, the patient is marked `COMPLETED` and the doctor becomes `AVAILABLE` to pick up the next waiting patient.
+
+2. **Mode 2: Manual Demonstration Mode (Recommended for Viva):**
+   - Doctors automatically pick up patients and transition them to `IN_TREATMENT`.
+   - Doctors stay assigned to their patients indefinitely without burning CPU (using thread coordination with `wait()`).
+   - The operator can inspect the queue, doctor cards, and database at their own pace.
+   - To complete treatment, the operator selects **Option 8 (Complete Treatment Manually)** and chooses Doctor 1, 2, or 3.
+   - The doctor thread wakes up via `notifyAll()`, finalizes the record, and immediately pulls the next patient from the priority queue.
+
+---
+
+## 🛠️ Java Concepts Demonstrated
+
+| Java Syllabus Topic | MediQueue V1.0 Implementation |
 |---|---|
 | **Abstraction** | `Person` abstract class defining common attributes and abstract `getRole()` method. |
 | **Inheritance** | `Patient` and `Doctor` both extend `Person`. |
-| **Polymorphism** | Overridden `getRole()` returning `"Patient"` or `"Doctor"` at runtime. |
-| **Encapsulation** | Private instance fields with getters and setters across all models. |
+| **Polymorphism** | Dynamic method dispatch overriding `getRole()` returning `"Patient"` or `"Doctor"`. |
+| **Encapsulation** | Private instance variables with getters/setters across all model classes. |
 | **Static Keyword** | `Doctor.doctorCount` counter tracking total instantiated doctors. |
 | **Interfaces** | `Runnable` implemented by `DoctorWorker`. |
-| **Collections** | `Queue<Patient>` implemented using `LinkedList` for FIFO order; `ArrayList` for records. |
+| **Collections** | `Queue<Patient>` implemented using `LinkedList` for FIFO queues; `ArrayList` for records. |
 | **Multithreading** | `Thread`, `Runnable`, `start()`, `sleep()`, `join()`, `interrupt()`. |
-| **Synchronization** | `synchronized` blocks, `wait()`, `notifyAll()`, producer-consumer model. |
-| **Exception Handling** | Custom `InvalidPatientException`, `try-with-resources`, `SQLException`, `NumberFormatException`. |
-| **JDBC** | `DriverManager`, `Connection`, `PreparedStatement`, `ResultSet`, generated keys. |
+| **Synchronization** | `synchronized` methods, `wait()`, `notifyAll()`, producer-consumer model without busy-waiting. |
+| **Exception Handling** | Custom `InvalidPatientException` with `serialVersionUID`, `try-with-resources`, `SQLException`. |
+| **Database Programming** | `DriverManager`, `Connection`, `PreparedStatement`, `ResultSet`, generated keys. |
 | **File I/O & Streams** | `BufferedWriter`, `FileWriter`, Java Stream API & Lambdas for sorting and CSV generation. |
 
 ---
@@ -80,7 +95,7 @@ mediqueue/
 ├── config.example.properties     # Template configuration for MySQL credentials
 ├── compile.bat                   # Batch script to compile all classes
 ├── run.bat                       # Launch Terminal CLI mode (Default)
-├── run-gui.bat                   # Launch Swing GUI mode (Optional)
+├── run-gui.bat                   # Launch Swing GUI mode (Reserved for V2.0)
 ├── database/
 │   └── hospital.sql              # MySQL database setup script
 ├── lib/
@@ -91,21 +106,22 @@ mediqueue/
 │   └── FUTURE_SCOPE.md           # Roadmap for V2.0 evaluation
 ├── src/
 │   ├── main/java/mediqueue/
-│   │   ├── Main.java             # Entry point (CLI & GUI routing)
+│   │   ├── Main.java             # Entry point (CLI default)
 │   │   ├── cli/
-│   │   │   └── HospitalCLI.java  # Interactive Terminal Menu & ASCII UI
+│   │   │   └── HospitalCLI.java  # Terminal menu & ASCII tables
 │   │   ├── database/
 │   │   │   ├── DatabaseConnection.java
 │   │   │   └── PatientDAO.java
 │   │   ├── exception/
 │   │   │   └── InvalidPatientException.java
 │   │   ├── gui/
-│   │   │   └── HospitalDashboard.java
+│   │   │   └── HospitalDashboard.java (Preserved for V2.0)
 │   │   ├── model/
 │   │   │   ├── Doctor.java
 │   │   │   ├── Patient.java
 │   │   │   ├── PatientStatus.java
 │   │   │   ├── Person.java
+│   │   │   ├── TreatmentMode.java
 │   │   │   └── Urgency.java
 │   │   ├── queue/
 │   │   │   └── HospitalQueue.java
@@ -121,53 +137,45 @@ mediqueue/
 
 ---
 
-## 🚀 How to Run in Terminal
+## 🚀 How to Compile and Run in Terminal
 
-### Step 1: Launch MediQueue (Terminal Mode)
-Double-click `run.bat` or run:
+### Step 1: Compile the Project
+In Windows PowerShell or Command Prompt:
+```powershell
+.\compile.bat
+```
+*(Or manually: `javac -d out -cp "lib/mysql-connector-j-8.0.33.jar" src/main/java/mediqueue/**/*.java`)*
+
+### Step 2: Run the Terminal Application
 ```powershell
 .\run.bat
 ```
 
-You will see:
-```text
-========================================================================
-     MediQueue V1.0 — Hospital Emergency & Queue Management System      
-                Prioritize Care. Optimize Queues.                       
-========================================================================
-
-======================== MAIN MENU ========================
-  [1] Register New Patient (Emergency / Priority / Normal)
-  [2] View Current Waiting Queues & Summary
-  [3] View Live Doctor Status (3 Threads)
-  [4] View All Patient Records & Treatment History
-  [5] Search Patients by Name or ID
-  [6] Export Patient Records to CSV File
-  [7] Run Automated Multithreading & Priority Demo (For Viva!)
-  [8] Exit MediQueue
-===========================================================
-👉 Enter your choice (1-8):
-```
-
-### Step 2: (Optional) If Professor Asks for GUI
-Double-click `run-gui.bat` or run:
-```powershell
-.\run-gui.bat
-```
-Both modes share the exact same underlying multithreading engine and JDBC database layer!
+### Step 3: (Optional) Connect to MySQL
+1. Open MySQL Workbench and execute `database/hospital.sql`.
+2. Copy `config.example.properties` to `config.properties` and add your MySQL password:
+   ```properties
+   db.url=jdbc:mysql://localhost:3306/mediqueue_db
+   db.user=root
+   db.password=YourActualPasswordHere
+   ```
+3. Restart `.\run.bat`. The header will confirm `CONNECTED (MySQL mediqueue_db)`.
 
 ---
 
-## 🎯 Viva Demonstration Guide (Terminal Mode)
+## 🎯 Viva Demonstration Walkthrough (How to Ace It)
 
-1. **Option 7 — Run Automated Multithreading Demo:**  
-   Select `7`. The system immediately enqueues 5 patients with mixed urgencies. Watch the terminal logs show:
-   - Doctor 1, 2, and 3 simultaneously pick up patients.
-   - Emergency patients jump ahead of waiting Normal/Priority patients.
-2. **Option 2 & 3 — Check Real-Time States:**  
-   View the ASCII queue breakdown and doctor statuses to demonstrate producer-consumer in real time.
-3. **Explain Multithreading Concepts:**
-   - **`synchronized getNextPatient()`**: Atomic dequeue prevents duplicate patient assignment.
-   - **`wait()`**: Doctors sleep when queues are empty without burning CPU cycles.
-   - **`notifyAll()`**: New patient registrations immediately wake waiting doctors.
-   - **`Thread.sleep(10000)`**: Treatment simulation runs outside the queue lock so all 3 doctors work concurrently.
+1. **Start in Manual Mode:**
+   - Launch `.\run.bat` and select `2` (Manual Demonstration Mode).
+2. **Demonstrate Priority Rule with Option 7:**
+   - Choose `7` (Run Automated Multithreading and Priority Demo).
+   - Explain to the examiner:
+     - 3 initial patients occupy Dr. Sharma, Dr. Verma, and Dr. Patel concurrently.
+     - While all 3 doctors are busy, we register a `NORMAL` patient, then a `PRIORITY` patient, and finally an `EMERGENCY` patient last.
+   - Point out that even though the Emergency patient arrived **last**, it is prioritized at the head of the emergency queue.
+3. **Demonstrate Manual Completion with Option 8:**
+   - Select `8` and choose Doctor 1.
+   - Dr. Sharma completes the patient, transitions the status to `COMPLETED`, and immediately pulls the waiting `EMERGENCY` patient!
+4. **Demonstrate Thread Safety:**
+   - Explain that `getNextPatient()` in `HospitalQueue.java` is `synchronized`, so two doctors can never pull the same patient (atomic dequeue).
+   - Point out that the queue lock is **not** held during treatment delay (`Thread.sleep()`), allowing all doctors to work in parallel.

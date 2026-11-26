@@ -6,12 +6,15 @@ import mediqueue.exception.InvalidPatientException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
 import mediqueue.model.PatientStatus;
+import mediqueue.model.TreatmentMode;
 import mediqueue.model.Urgency;
 import mediqueue.queue.HospitalQueue;
 import mediqueue.threads.DoctorWorker;
 
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -21,20 +24,28 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * HospitalService — Central controller connecting Queue, Database, Multithreading and UI.
  *
- * Supports Dual Mode:
- *   - Online Mode: Real MySQL persistence via JDBC PatientDAO.
- *   - Offline / Standalone Mode: In-memory persistence so student can always
- *     demonstrate multithreading without being blocked by MySQL setup.
+ * Demonstrates:
+ *   - Service layer architecture
+ *   - Thread lifecycle & coordination
+ *   - Clean decoupled activity logging buffer
+ *   - Mode-based treatment simulation (Automatic 30s vs. Manual Demonstration)
+ *   - Dual database / in-memory fallback
  */
 public class HospitalService implements DoctorWorker.DoctorUpdateListener {
+
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     private final HospitalQueue queue;
     private final PatientDAO patientDAO;
     private final List<Doctor> doctors;
+    private final List<DoctorWorker> doctorWorkers;
     private final List<Thread> doctorThreads;
     private final List<ServiceUpdateListener> updateListeners;
     private final List<Patient> inMemoryPatients;
     private final AtomicInteger inMemoryIdCounter;
+    private final List<String> activityLogs;
+
+    private TreatmentMode treatmentMode;
 
     public interface ServiceUpdateListener {
         void onDataChanged();
@@ -43,15 +54,33 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
     }
 
     public HospitalService() {
+        this(TreatmentMode.AUTOMATIC);
+    }
+
+    public HospitalService(TreatmentMode mode) {
+        this.treatmentMode = mode != null ? mode : TreatmentMode.AUTOMATIC;
         this.queue = new HospitalQueue();
         this.patientDAO = new PatientDAO();
         this.doctors = new ArrayList<>();
+        this.doctorWorkers = new ArrayList<>();
         this.doctorThreads = new ArrayList<>();
         this.updateListeners = new ArrayList<>();
         this.inMemoryPatients = Collections.synchronizedList(new ArrayList<>());
         this.inMemoryIdCounter = new AtomicInteger(100);
+        this.activityLogs = Collections.synchronizedList(new ArrayList<>());
+
+        // Route queue events to the centralized log buffer
+        this.queue.setLogListener(this::log);
 
         initializeDoctors();
+    }
+
+    public void setTreatmentMode(TreatmentMode mode) {
+        this.treatmentMode = mode != null ? mode : TreatmentMode.AUTOMATIC;
+    }
+
+    public TreatmentMode getTreatmentMode() {
+        return treatmentMode;
     }
 
     public void addUpdateListener(ServiceUpdateListener listener) {
@@ -72,12 +101,30 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         }
     }
 
-    private void log(String message) {
-        String timestamp = java.time.LocalTime.now().toString().substring(0, 8);
+    /**
+     * Centralized thread-safe activity logging.
+     * Stores log entries in an in-memory buffer without polluting System.out asynchronously.
+     */
+    public void log(String message) {
+        String timestamp = LocalTime.now().format(TIME_FORMAT);
         String formatted = "[" + timestamp + "] " + message;
-        System.out.println(formatted);
+        activityLogs.add(formatted);
+
+        // Cap buffer to last 200 messages to manage memory
+        if (activityLogs.size() > 200) {
+            activityLogs.remove(0);
+        }
+
         for (ServiceUpdateListener listener : updateListeners) {
             listener.onLogMessage(formatted);
+        }
+    }
+
+    public List<String> getRecentActivityLogs(int count) {
+        synchronized (activityLogs) {
+            int size = activityLogs.size();
+            int start = Math.max(0, size - count);
+            return new ArrayList<>(activityLogs.subList(start, size));
         }
     }
 
@@ -92,14 +139,19 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
             recoverPreviousSession();
         }
 
+        // Initialize and start the 3 doctor worker threads
+        doctorWorkers.clear();
+        doctorThreads.clear();
         for (Doctor doctor : doctors) {
-            DoctorWorker worker = new DoctorWorker(doctor, queue, this);
+            DoctorWorker worker = new DoctorWorker(doctor, queue, this, treatmentMode);
+            doctorWorkers.add(worker);
             Thread t = new Thread(worker, doctor.getName() + "-Thread");
             doctorThreads.add(t);
             t.start();
         }
 
-        log("[SYSTEM] Hospital service active. 3 doctor threads running.");
+        log("[SYSTEM] Hospital service active. 3 doctor threads initialized in "
+                + treatmentMode.getDisplayName() + " mode.");
     }
 
     private void recoverPreviousSession() {
@@ -115,16 +167,17 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
             for (Patient p : waitingPatients) {
                 queue.addPatient(p);
             }
-            log("[RECOVERY] Enqueued " + waitingPatients.size() + " waiting patient(s) from database.");
+            if (!waitingPatients.isEmpty()) {
+                log("[RECOVERY] Restored " + waitingPatients.size() + " waiting patient(s) into queue.");
+            }
         } catch (SQLException e) {
-            log("[RECOVERY] Could not load database records: " + e.getMessage());
+            log("[RECOVERY] Could not restore database records: " + e.getMessage());
         }
     }
 
     /**
-     * Registers a new patient.
-     * If MySQL is configured, persists to MySQL.
-     * If MySQL is not configured or offline, assigns an in-memory ID and operates in in-memory mode.
+     * Validates and registers a new patient.
+     * Enqueues into priority queue and triggers doctor assignment.
      */
     public Patient registerPatient(String name, String ageText, String symptoms, Urgency urgency)
             throws InvalidPatientException, SQLException {
@@ -151,7 +204,7 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
 
         Patient patient = new Patient(name.trim(), age, symptoms.trim(), urgency);
 
-        // --- Database Persistence or In-Memory Assignment ---
+        // Database persistence with in-memory fallback
         if (DatabaseConnection.isConfigured()) {
             try {
                 boolean inserted = patientDAO.insertPatient(patient);
@@ -159,24 +212,60 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
                     throw new SQLException("Failed to generate database record for patient.");
                 }
             } catch (SQLException e) {
-                // If database fails unexpectedly, fall back to in-memory ID
                 patient.setPatientId(inMemoryIdCounter.incrementAndGet());
                 inMemoryPatients.add(patient);
-                log("[DATABASE WARNING] Could not save to MySQL (" + e.getMessage() + "). Operating in in-memory mode.");
+                log("[DATABASE NOTICE] Saved in-memory due to DB error: " + e.getMessage());
             }
         } else {
-            // Standalone / Offline mode: Generate unique in-memory ID
             patient.setPatientId(inMemoryIdCounter.incrementAndGet());
             inMemoryPatients.add(patient);
         }
 
-        log("[REGISTRATION] Patient registered: " + patient.getName() + " [ID: #" + patient.getPatientId() + ", Urgency: " + urgency + "]");
+        log("[REGISTRATION] Patient registered: " + patient.getName()
+                + " [ID: #" + patient.getPatientId() + ", Urgency: " + urgency + "]");
 
-        // Add to Queue (Producer Operation)
+        // Enqueue patient (Producer action)
         queue.addPatient(patient);
 
         notifyDataChanged();
         return patient;
+    }
+
+    /**
+     * Manual Mode: Completes treatment for a specific doctor manually.
+     *
+     * @param doctorId 1, 2, or 3
+     * @return name of the completed patient if successful, or null if doctor was idle / invalid
+     */
+    public String completeDoctorTreatmentManually(int doctorId) {
+        Doctor targetDoctor = null;
+        DoctorWorker targetWorker = null;
+
+        for (int i = 0; i < doctors.size(); i++) {
+            if (doctors.get(i).getDoctorId() == doctorId) {
+                targetDoctor = doctors.get(i);
+                targetWorker = doctorWorkers.get(i);
+                break;
+            }
+        }
+
+        if (targetDoctor == null || targetWorker == null) {
+            return null;
+        }
+
+        Patient patient = targetDoctor.getCurrentPatient();
+        if (patient == null || targetDoctor.isAvailable()) {
+            return null; // Doctor is not currently treating anyone
+        }
+
+        String patientSummary = "#" + patient.getPatientId() + " " + patient.getName();
+        log("[MANUAL] Operator triggered manual completion for " + targetDoctor.getName()
+                + " treating Patient " + patientSummary);
+
+        // Signal worker thread to complete treatment
+        targetWorker.signalManualCompletion();
+
+        return patientSummary;
     }
 
     @Override
@@ -186,7 +275,8 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
                 patientDAO.updateTreatmentStarted(patient.getPatientId(), doctor.getName(), patient.getTreatmentStartedAt());
             } catch (SQLException ignored) {}
         }
-        log("[DOCTOR] " + doctor.getName() + " started treating " + patient.getName() + " (ID: #" + patient.getPatientId() + ")");
+        log("[DOCTOR] " + doctor.getName() + " started treating " + patient.getName()
+                + " (ID: #" + patient.getPatientId() + ", Urgency: " + patient.getUrgency() + ")");
         notifyDoctorUpdated(doctor);
         notifyDataChanged();
     }
@@ -198,7 +288,8 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
                 patientDAO.updateTreatmentCompleted(patient.getPatientId(), patient.getTreatmentCompletedAt());
             } catch (SQLException ignored) {}
         }
-        log("[DOCTOR] " + doctor.getName() + " finished treatment for " + patient.getName() + " (ID: #" + patient.getPatientId() + ")");
+        log("[DOCTOR] " + doctor.getName() + " completed treatment for " + patient.getName()
+                + " (ID: #" + patient.getPatientId() + ")");
         notifyDoctorUpdated(doctor);
         notifyDataChanged();
     }
@@ -217,7 +308,6 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
                 }
             } catch (SQLException ignored) {}
         }
-        // Fallback to in-memory list (sorted newest first)
         List<Patient> copy = new ArrayList<>(inMemoryPatients);
         copy.sort((p1, p2) -> p2.getRegisteredAt().compareTo(p1.getRegisteredAt()));
         return copy;
@@ -278,6 +368,10 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
     public void shutdown() {
         log("[SHUTDOWN] Shutting down hospital service...");
         queue.shutdown();
+
+        for (DoctorWorker w : doctorWorkers) {
+            w.signalManualCompletion();
+        }
 
         for (Thread t : doctorThreads) {
             t.interrupt();
