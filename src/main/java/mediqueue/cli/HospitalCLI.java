@@ -163,15 +163,61 @@ public class HospitalCLI {
 
     private void displayQueueStatus() {
         System.out.println("\n--- [2] Live Waiting Queue Summary ---");
-        System.out.println("+----------------------+---------------+");
-        System.out.println("| Queue Category       | Waiting Count |");
-        System.out.println("+----------------------+---------------+");
-        System.out.printf("| [EMERGENCY] Queue    | %-13d |\n", service.getEmergencyWaitingCount());
-        System.out.printf("| [PRIORITY]  Queue    | %-13d |\n", service.getPriorityWaitingCount());
-        System.out.printf("| [NORMAL]    Queue    | %-13d |\n", service.getNormalWaitingCount());
-        System.out.printf("| [COMPLETED] Total    | %-13d |\n", service.getCompletedCount());
-        System.out.println("+----------------------+---------------+");
+        System.out.println("+------------------------------------+---------------+");
+        System.out.println("| Queue / Facility Category          | Patient Count |");
+        System.out.println("+------------------------------------+---------------+");
+        System.out.printf("| [EMERGENCY] Waiting in Queue       | %-13d |\n", service.getEmergencyWaitingCount());
+        System.out.printf("| [PRIORITY]  Waiting in Queue       | %-13d |\n", service.getPriorityWaitingCount());
+        System.out.printf("| [NORMAL]    Waiting in Queue       | %-13d |\n", service.getNormalWaitingCount());
+        System.out.printf("| [IN_TREATMENT] Currently Treated   | %-13s |\n", service.getInTreatmentCount() + " / 3 Doctors");
+        System.out.printf("| [COMPLETED] Total Finished         | %-13d |\n", service.getCompletedCount());
+        System.out.println("+------------------------------------+---------------+");
         System.out.println("Priority Protocol: EMERGENCY > PRIORITY > NORMAL (FIFO per queue)\n");
+
+        List<Patient> waitingPatients = service.getAllWaitingPatients();
+        if (!waitingPatients.isEmpty()) {
+            System.out.println("Patients Currently Waiting in Queue:");
+            System.out.println("+-----+----------------------+-----+-------------+---------------+---------------------+");
+            System.out.println("| ID  | Patient Name         | Age | Urgency     | Position      | Registered At       |");
+            System.out.println("+-----+----------------------+-----+-------------+---------------+---------------------+");
+            int pos = 1;
+            for (Patient p : waitingPatients) {
+                String regTime = p.getRegisteredAt() != null ? p.getRegisteredAt().format(DateTimeFormatter.ofPattern("HH:mm:ss")) : "--";
+                String posLabel = (pos == 1) ? "NEXT IN LINE" : ("Queue Pos #" + pos);
+                System.out.printf("| %-3d | %-20s | %-3d | %-11s | %-13s | %-19s |\n",
+                        p.getPatientId(),
+                        truncate(p.getName(), 20),
+                        p.getAge(),
+                        p.getUrgency(),
+                        posLabel,
+                        regTime);
+                pos++;
+            }
+            System.out.println("+-----+----------------------+-----+-------------+---------------+---------------------+\n");
+        } else {
+            // No patients waiting in the queue buffer
+            int busyDocs = service.getInTreatmentCount();
+            if (busyDocs > 0) {
+                System.out.println("[NOTE] 0 patients waiting in queue.");
+                System.out.println("All active patients have been dispatched to doctors for treatment:");
+                for (Doctor d : service.getDoctors()) {
+                    if (!d.isAvailable() && d.getCurrentPatient() != null) {
+                        Patient cp = d.getCurrentPatient();
+                        System.out.println("  * " + d.getName() + " -> Patient #" + cp.getPatientId()
+                                + " " + cp.getName() + " [" + cp.getUrgency() + "]");
+                    } else {
+                        System.out.println("  * " + d.getName() + " -> AVAILABLE (Idle)");
+                    }
+                }
+                System.out.println("\n[VIVA TIP] Because MediQueue has 3 concurrent doctor threads, the first 3");
+                System.out.println("registered patients are immediately assigned to doctors. Patients wait in this");
+                System.out.println("queue when all 3 doctors are busy (the 4th patient onward, or via Option 7).\n");
+            } else {
+                System.out.println("[NOTE] The waiting queue is currently empty.");
+                System.out.println("All 3 doctors are AVAILABLE and waiting for patients.");
+                System.out.println("Register patients via Option 1, or run Option 7 for an automated demo.\n");
+            }
+        }
     }
 
     private void displayDoctorStatus() {

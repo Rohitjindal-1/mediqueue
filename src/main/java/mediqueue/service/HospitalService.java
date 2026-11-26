@@ -330,6 +330,20 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         return queue.getNormalCount();
     }
 
+    public List<Patient> getAllWaitingPatients() {
+        return queue.getAllWaitingPatients();
+    }
+
+    public int getInTreatmentCount() {
+        int count = 0;
+        for (Doctor d : doctors) {
+            if (!d.isAvailable() && d.getCurrentPatient() != null) {
+                count++;
+            }
+        }
+        return count;
+    }
+
     public int getCompletedCount() {
         if (DatabaseConnection.isConfigured()) {
             try {

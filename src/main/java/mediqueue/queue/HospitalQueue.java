@@ -143,4 +143,28 @@ public class HospitalQueue {
     public synchronized int getTotalWaiting() {
         return emergencyQueue.size() + priorityQueue.size() + normalQueue.size();
     }
+
+    /**
+     * Returns an ordered snapshot of all patients currently waiting in the queues.
+     * Order strictly matches priority: Emergency first, then Priority, then Normal.
+     */
+    public synchronized java.util.List<Patient> getAllWaitingPatients() {
+        java.util.List<Patient> list = new java.util.ArrayList<>();
+        list.addAll(emergencyQueue);
+        list.addAll(priorityQueue);
+        list.addAll(normalQueue);
+        return list;
+    }
+
+    public synchronized java.util.List<Patient> getEmergencyQueueList() {
+        return new java.util.ArrayList<>(emergencyQueue);
+    }
+
+    public synchronized java.util.List<Patient> getPriorityQueueList() {
+        return new java.util.ArrayList<>(priorityQueue);
+    }
+
+    public synchronized java.util.List<Patient> getNormalQueueList() {
+        return new java.util.ArrayList<>(normalQueue);
+    }
 }
