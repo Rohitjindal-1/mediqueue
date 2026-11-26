@@ -1,15 +1,4 @@
--- ============================================================
--- MediQueue V1.0 — Database Schema
--- ============================================================
--- Database: mediqueue_db
--- 
--- HOW TO EXECUTE THIS FILE:
---   1. Open MySQL Workbench
---   2. Connect to your local MySQL server
---   3. File → Open SQL Script → select this file (hospital.sql)
---   4. Click the lightning bolt (⚡) icon to execute
---   5. Refresh the Schemas panel to see mediqueue_db
--- ============================================================
+
 
 -- Create the database (if it doesn't exist)
 CREATE DATABASE IF NOT EXISTS mediqueue_db;
