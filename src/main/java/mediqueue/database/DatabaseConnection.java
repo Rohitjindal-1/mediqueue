@@ -83,10 +83,18 @@ public class DatabaseConnection {
      * @return true if connection succeeds, false otherwise
      */
     public static boolean testConnection() {
-        try (Connection conn = getConnection()) {
-            return conn != null && conn.isValid(5);  // 5-second timeout
+        if (!configured) {
+            return false;
+        }
+        try (Connection conn = DriverManager.getConnection(url, user, password)) {
+            boolean ok = conn != null && conn.isValid(5);  // 5-second timeout
+            if (!ok) {
+                configured = false;
+            }
+            return ok;
         } catch (SQLException e) {
             System.err.println("[DATABASE] Connection test failed: " + e.getMessage());
+            configured = false;
             return false;
         }
     }

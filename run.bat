@@ -1,11 +1,11 @@
 @echo off
 REM ============================================================
-REM MediQueue V1.0 — Launch Terminal CLI Mode (Default)
+REM MediQueue V1.0 - Launch Terminal CLI Mode (Default)
 REM ============================================================
 
 echo.
 echo ========================================
-echo   MediQueue V1.0 — Terminal CLI Mode
+echo   MediQueue V1.0 - Terminal CLI Mode
 echo ========================================
 echo.
 

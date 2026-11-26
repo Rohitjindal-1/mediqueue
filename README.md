@@ -38,7 +38,7 @@ Workflow Mode   : Operator-Driven Manual Patient Treatment
   [4] View All Patient Records and Treatment History
   [5] Search Patient by Name or ID
   [6] Export Patient Records to CSV
-  [7] Run Automated Multithreading and Priority Demo
+  [7] Run Queue Simulation
   [8] Complete Patient Treatment
   [9] Exit Application
 ===========================================================
@@ -174,7 +174,7 @@ In Windows PowerShell or Command Prompt:
 1. **Launch MediQueue:**
    - Launch `.\run.bat`. The application initializes doctors and directly displays the main menu.
 2. **Demonstrate Concurrency & Priority Rule with Option 7:**
-   - Choose `7` (Run Automated Multithreading and Priority Demo).
+   - Choose `7` (Run Queue Simulation).
    - Explain to the examiner:
      - 3 initial patients occupy Dr. Sharma, Dr. Verma, and Dr. Patel concurrently.
      - While all 3 doctors are busy, we register a `NORMAL` patient first, then a `PRIORITY` patient, and finally an `EMERGENCY` patient last.

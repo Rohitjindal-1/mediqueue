@@ -73,7 +73,7 @@ public class HospitalCLI {
                     handleExportCSV();
                     break;
                 case "7":
-                    handleVivaDemo();
+                    handleQueueSimulation();
                     break;
                 case "8":
                     handleManualCompletion();
@@ -115,7 +115,7 @@ public class HospitalCLI {
         System.out.println("  [4] View All Patient Records and Treatment History");
         System.out.println("  [5] Search Patient by Name or ID");
         System.out.println("  [6] Export Patient Records to CSV");
-        System.out.println("  [7] Run Automated Multithreading and Priority Demo");
+        System.out.println("  [7] Run Queue Simulation");
         System.out.println("  [8] Complete Patient Treatment");
         System.out.println("  [9] Exit Application");
         System.out.println("===========================================================");
@@ -152,7 +152,7 @@ public class HospitalCLI {
             System.out.println("     Urgency    : " + p.getUrgency());
             System.out.println("     Status     : " + p.getStatus().getDisplayName());
             System.out.println("     Queue      : Enqueued into " + p.getUrgency() + " Queue.");
-            System.out.println("     Doctor     : Available doctors alerted via notifyAll().\n");
+            System.out.println("     Doctor     : Assigned to on-duty physician or queued for triage.\n");
 
         } catch (InvalidPatientException e) {
             System.out.println("\n[VALIDATION ERROR] " + e.getMessage());
@@ -209,13 +209,13 @@ public class HospitalCLI {
                         System.out.println("  * " + d.getName() + " -> AVAILABLE (Idle)");
                     }
                 }
-                System.out.println("\n[VIVA TIP] Because MediQueue has 3 concurrent doctor threads, the first 3");
-                System.out.println("registered patients are immediately assigned to doctors. Patients wait in this");
-                System.out.println("queue when all 3 doctors are busy (the 4th patient onward, or via Option 7).\n");
+                System.out.println("\n[FACILITY NOTICE] All 3 on-duty physicians are currently engaged with patients.");
+                System.out.println("Subsequent admissions are placed in their respective triage queues according to");
+                System.out.println("urgency (Emergency > Priority > Normal).\n");
             } else {
                 System.out.println("[NOTE] The waiting queue is currently empty.");
                 System.out.println("All 3 doctors are AVAILABLE and waiting for patients.");
-                System.out.println("Register patients via Option 1, or run Option 7 for an automated demo.\n");
+                System.out.println("Register patients via Option 1, or run Option 7 to simulate an incoming patient load.\n");
             }
         }
     }
@@ -228,7 +228,7 @@ public class HospitalCLI {
         System.out.println("+----+-------------------------+----------------------+------------------------------------+");
         for (Doctor doc : doctors) {
             String status = doc.isAvailable() ? "AVAILABLE (Waiting)" : "TREATING PATIENT";
-            String assignment = "Idle (Waiting in wait())";
+            String assignment = "AVAILABLE (Awaiting assignment)";
             if (doc.getCurrentPatient() != null) {
                 Patient p = doc.getCurrentPatient();
                 assignment = "#" + p.getPatientId() + " " + p.getName() + " [" + p.getUrgency() + "]";
@@ -303,59 +303,58 @@ public class HospitalCLI {
     }
 
     /**
-     * Option 7: Automated Viva Demonstration
-     * 1. Occupies all 3 doctors first using 3 initial synthetic patients.
-     * 2. Registers additional Normal, Priority, and Emergency patients while doctors are busy.
-     * 3. Demonstrates concurrent treatment, priority ordering (Emergency first), and FIFO.
+     * Option 7: Queue Management Simulation
+     * Simulates an incoming patient surge across multiple triage categories.
+     * Engages available physicians and demonstrates priority-based queueing (Emergency > Priority > Normal).
+     * Seamlessly integrates with the manual treatment workflow without blocking.
      */
-    private void handleVivaDemo() {
+    private void handleQueueSimulation() {
         System.out.println("\n========================================================================");
-        System.out.println("   AUTOMATED VIVA DEMONSTRATION: Concurrency, Priority & FIFO Queues    ");
+        System.out.println("             QUEUE MANAGEMENT SIMULATION: Patient Influx Load           ");
         System.out.println("========================================================================");
 
         try {
-            System.out.println("\n[PHASE 1] Occupying all 3 doctors with 3 initial patients...");
-            service.registerPatient("Demo-Doc1-Pat", "40", "Chest Tightness", Urgency.NORMAL);
-            Thread.sleep(300);
-            service.registerPatient("Demo-Doc2-Pat", "35", "Fracture Pain", Urgency.PRIORITY);
-            Thread.sleep(300);
-            service.registerPatient("Demo-Doc3-Pat", "50", "Appendicitis", Urgency.EMERGENCY);
-            Thread.sleep(800);
+            System.out.println("\n[SIMULATION START] Processing realistic multi-urgency patient admissions...");
 
-            System.out.println("\n[STATUS CHECK] All 3 doctors are now actively treating patients concurrently:");
-            for (Doctor doc : service.getDoctors()) {
-                Patient cur = doc.getCurrentPatient();
-                String pInfo = cur != null ? ("#" + cur.getPatientId() + " " + cur.getName() + " [" + cur.getUrgency() + "]") : "Idle";
-                System.out.println("  * " + doc.getName() + " -> Status: "
-                        + (doc.isAvailable() ? "AVAILABLE" : "IN_TREATMENT") + " (Patient: " + pInfo + ")");
+            String[][] surgePatients = {
+                {"Rajesh Kumar", "52", "Acute Chest Tightness", "EMERGENCY"},
+                {"Sunita Sharma", "41", "Severe Abdominal Pain", "PRIORITY"},
+                {"Amit Patel", "29", "Seasonal Viral Symptoms", "NORMAL"},
+                {"Priya Verma", "34", "Sudden Dyspnea / Asthma", "EMERGENCY"},
+                {"Vikas Malhotra", "63", "Deep Hand Laceration", "PRIORITY"},
+                {"Ananya Iyer", "22", "Sprained Ankle / Swelling", "NORMAL"}
+            };
+
+            for (String[] entry : surgePatients) {
+                String name = entry[0];
+                String age = entry[1];
+                String symptoms = entry[2];
+                Urgency urg = Urgency.valueOf(entry[3]);
+
+                Patient p = service.registerPatient(name, age, symptoms, urg);
+                System.out.printf("  * Registered: %-16s [Age: %2s] [%-9s] -> ID #%-3d\n",
+                        p.getName(), p.getAge(), p.getUrgency(), p.getPatientId());
+                Thread.sleep(200);
             }
 
-            System.out.println("\n[PHASE 2] Registering 3 more patients while all doctors are busy:");
-            System.out.println("  1. Adding NORMAL patient first (Demo-Normal)");
-            service.registerPatient("Demo-Normal", "25", "Mild Fever", Urgency.NORMAL);
-            Thread.sleep(300);
+            System.out.println("\n[SIMULATION SUMMARY] Intake completed:");
+            System.out.println("  * Physicians Engaged in Treatment : " + service.getInTreatmentCount() + " / 3 Doctors");
+            System.out.println("  * Emergency Queue Waiting        : " + service.getEmergencyWaitingCount());
+            System.out.println("  * Priority Queue Waiting         : " + service.getPriorityWaitingCount());
+            System.out.println("  * Normal Queue Waiting           : " + service.getNormalWaitingCount());
 
-            System.out.println("  2. Adding PRIORITY patient second (Demo-Priority)");
-            service.registerPatient("Demo-Priority", "60", "Dehydration", Urgency.PRIORITY);
-            Thread.sleep(300);
+            List<Patient> waiting = service.getAllWaitingPatients();
+            if (!waiting.isEmpty()) {
+                Patient next = waiting.get(0);
+                System.out.println("\n  [TRIAGE STATUS] Next Patient in Line for Consultation: #"
+                        + next.getPatientId() + " " + next.getName() + " [" + next.getUrgency() + "]");
+            }
 
-            System.out.println("  3. Adding EMERGENCY patient LAST (Demo-Emergency-Cardiac)");
-            service.registerPatient("Demo-Emergency-Cardiac", "68", "Cardiac Arrest", Urgency.EMERGENCY);
-            Thread.sleep(800);
-
-            System.out.println("\n[QUEUE VERIFICATION] Current waiting queues before any doctor is completed:");
-            System.out.println("  * Emergency Queue : " + service.getEmergencyWaitingCount() + " waiting");
-            System.out.println("  * Priority Queue  : " + service.getPriorityWaitingCount() + " waiting");
-            System.out.println("  * Normal Queue    : " + service.getNormalWaitingCount() + " waiting");
-
-            System.out.println("\n[PRIORITY PROOF] Priority Rule: EMERGENCY > PRIORITY > NORMAL.");
-            System.out.println("Even though 'Demo-Emergency-Cardiac' was registered LAST, it is positioned");
-            System.out.println("at the head of the emergency queue and will be pulled FIRST when a doctor is completed!");
-            System.out.println("\n👉 Use Option 8 (Complete Patient Treatment) and choose Doctor 1, 2, or 3");
-            System.out.println("   to observe the doctor pull 'Demo-Emergency-Cardiac' immediately!\n");
+            System.out.println("\n[NEXT STEP] Select Option [2] to inspect detailed waiting queues, or");
+            System.out.println("            Select Option [8] to complete a treatment and assign the next patient.\n");
 
         } catch (Exception e) {
-            System.out.println("[ERROR] Demo execution error: " + e.getMessage());
+            System.out.println("[ERROR] Simulation execution error: " + e.getMessage());
         }
     }
 
