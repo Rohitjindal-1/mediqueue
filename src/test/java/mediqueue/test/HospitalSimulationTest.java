@@ -4,9 +4,9 @@ import mediqueue.exception.InvalidPatientException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
 import mediqueue.model.PatientStatus;
-import mediqueue.model.TreatmentMode;
 import mediqueue.model.Urgency;
 import mediqueue.queue.HospitalQueue;
+import mediqueue.service.HospitalService;
 import mediqueue.threads.DoctorWorker;
 import mediqueue.util.CSVExporter;
 
@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * HospitalSimulationTest — Standalone automated test verification suite.
- * Tests multithreading, priority queue ordering, concurrency, manual completion mode, CSV export, and exception handling.
+ * Tests multithreading, priority queue ordering, concurrency, manual completion, double-completion protection, CSV export, and exception handling.
  */
 public class HospitalSimulationTest {
 
@@ -27,13 +27,14 @@ public class HospitalSimulationTest {
         System.out.println("============================================================");
 
         int passed = 0;
-        int total = 6;
+        int total = 7;
 
         if (testValidation()) passed++;
         if (testQueuePriorityOrdering()) passed++;
         if (testNoDuplicateAssignmentsAndConcurrency()) passed++;
         if (testDoctorWaitAndWakeup()) passed++;
         if (testManualModeCoordination()) passed++;
+        if (testDoubleCompletionProtection()) passed++;
         if (testCSVExport()) passed++;
 
         System.out.println("\n------------------------------------------------------------");
@@ -88,12 +89,10 @@ public class HospitalSimulationTest {
         Patient priority = new Patient(102, "Priority Patient", 45, "Fracture", Urgency.PRIORITY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
         Patient emergency = new Patient(103, "Emergency Patient", 60, "Cardiac Arrest", Urgency.EMERGENCY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
 
-        // Enqueue in reverse order
         queue.addPatient(normal);
         queue.addPatient(priority);
         queue.addPatient(emergency);
 
-        // Dequeue should strictly return: EMERGENCY first, then PRIORITY, then NORMAL
         Patient first = queue.getNextPatient("TestDoctor");
         Patient second = queue.getNextPatient("TestDoctor");
         Patient third = queue.getNextPatient("TestDoctor");
@@ -214,14 +213,13 @@ public class HospitalSimulationTest {
         Patient p = new Patient(555, "Manual Patient", 35, "Pain", Urgency.EMERGENCY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
         queue.addPatient(p);
 
-        DoctorWorker worker = new DoctorWorker(doc, queue, null, TreatmentMode.MANUAL);
+        DoctorWorker worker = new DoctorWorker(doc, queue, null);
         Thread docThread = new Thread(worker, "Test-Manual-Doc-Thread");
         docThread.start();
 
         try {
-            Thread.sleep(200); // Give time for worker to dequeue patient and enter manualCompletionLock.wait()
+            Thread.sleep(200);
 
-            // Verify doctor is now IN_TREATMENT and patient is assigned
             boolean inTreatment = !doc.isAvailable() && doc.getCurrentPatient() != null
                     && doc.getCurrentPatient().getStatus() == PatientStatus.IN_TREATMENT;
 
@@ -232,11 +230,9 @@ public class HospitalSimulationTest {
                 return false;
             }
 
-            // Signal manual completion
             worker.signalManualCompletion();
             Thread.sleep(200);
 
-            // Verify doctor has transitioned to COMPLETED and is now AVAILABLE
             boolean completed = doc.isAvailable() && doc.getCurrentPatient() == null
                     && p.getStatus() == PatientStatus.COMPLETED;
 
@@ -252,6 +248,63 @@ public class HospitalSimulationTest {
             }
         } catch (InterruptedException e) {
             System.out.println("FAILED");
+            return false;
+        }
+    }
+
+    // Test 9: Protection against completing a patient or doctor twice
+    private static boolean testDoubleCompletionProtection() {
+        System.out.print("[TEST 9] Protection against double/accidental completion... ");
+        HospitalService service = new HospitalService();
+        service.start();
+
+        try {
+            // Register a patient
+            Patient p = service.registerPatient("Test Double Complete", "30", "Fever", Urgency.NORMAL);
+            Thread.sleep(500);
+
+            // Find which doctor actually received patient p
+            int assignedDocId = -1;
+            for (Doctor d : service.getDoctors()) {
+                if (d.getCurrentPatient() != null && d.getCurrentPatient().getPatientId() == p.getPatientId()) {
+                    assignedDocId = d.getDoctorId();
+                    break;
+                }
+            }
+
+            if (assignedDocId == -1) {
+                System.out.println("FAILED (Patient was not assigned to any doctor)");
+                service.shutdown();
+                return false;
+            }
+
+            // First manual completion -> Should succeed
+            String firstResult = service.completeDoctorTreatmentManually(assignedDocId);
+            boolean firstOk = firstResult != null;
+
+            Thread.sleep(200);
+
+            // Immediate SECOND manual completion attempt -> MUST be rejected (doctor is now idle)
+            String secondResult = service.completeDoctorTreatmentManually(assignedDocId);
+            boolean secondRejected = (secondResult == null);
+
+            // Attempt completion of another doctor that was never assigned -> MUST also be rejected
+            int otherDocId = (assignedDocId == 1) ? 2 : 1;
+            String idleResult = service.completeDoctorTreatmentManually(otherDocId);
+            boolean idleRejected = (idleResult == null);
+
+            service.shutdown();
+
+            if (firstOk && secondRejected && idleRejected) {
+                System.out.println("PASSED (Second attempt cleanly rejected)");
+                return true;
+            } else {
+                System.out.println("FAILED (First=" + firstOk + ", SecondRejected=" + secondRejected + ")");
+                return false;
+            }
+        } catch (Exception e) {
+            System.out.println("FAILED: " + e.getMessage());
+            service.shutdown();
             return false;
         }
     }

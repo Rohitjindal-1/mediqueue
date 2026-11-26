@@ -8,15 +8,15 @@
 
 ## 📌 Problem Statement
 
-In standard hospital outpatient and emergency departments, manual queue handling creates severe bottlenecks, chaotic patient distribution, and life-threatening delays in addressing critical emergencies.
+In standard hospital emergency and outpatient departments, manual queue handling creates severe bottlenecks, erratic patient assignment, and life-threatening delays in attending to critical emergencies.
 
-**MediQueue V1.0** provides a priority-driven, multithreaded desktop terminal application where patients are registered into urgency queues (`EMERGENCY`, `PRIORITY`, `NORMAL`) and three simulated doctor threads concurrently attend to them following strict medical urgency protocols.
+**MediQueue V1.0** provides an operator-driven, priority-based multithreaded desktop terminal application. Patients are registered into urgency queues (`EMERGENCY`, `PRIORITY`, `NORMAL`) and three simulated doctor threads concurrently attend to them following strict medical urgency protocols.
 
 ---
 
 ## 🌟 Terminal Application Overview
 
-MediQueue V1.0 runs directly in the VS Code terminal / PowerShell using clean, standard ASCII formatting:
+MediQueue V1.0 launches directly into the main menu without any preliminary mode selection prompts. It uses standard, clean ASCII characters compatible with any Windows PowerShell or Command Prompt:
 
 ```text
 ========================================================================
@@ -25,16 +25,12 @@ MediQueue V1.0 runs directly in the VS Code terminal / PowerShell using clean, s
 ========================================================================
 Database Status : CONNECTED (MySQL mediqueue_db) / OFFLINE (Fallback)
 Active Doctors  : Dr. Sharma (Doc 1), Dr. Verma (Doc 2), Dr. Patel (Doc 3)
+Workflow Mode   : Operator-Driven Manual Patient Treatment
 ========================================================================
+[INIT] Connected to MySQL: YES (mediqueue_db)
+[INIT] 3 Doctor threads initialized (Dr. Sharma, Dr. Verma, Dr. Patel).
+[INIT] Manual treatment workflow active. Ready for patient management.
 
-Select Treatment Simulation Mode:
-  [1] Automatic Mode  : 30-second treatment delay using Thread.sleep()
-  [2] Manual Mode     : Doctors stay IN_TREATMENT until manually completed (Option 8)
-Enter mode choice (1 or 2) [Default: 1]:
-```
-
-### Main Menu Options (1 to 9):
-```text
 ======================== MAIN MENU ========================
   [1] Register New Patient
   [2] View Waiting Queues and Summary
@@ -43,32 +39,45 @@ Enter mode choice (1 or 2) [Default: 1]:
   [5] Search Patient by Name or ID
   [6] Export Patient Records to CSV
   [7] Run Automated Multithreading and Priority Demo
-  [8] Complete Treatment Manually (Manual Mode)
+  [8] Complete Patient Treatment
   [9] Exit Application
 ===========================================================
+Enter your choice (1-9):
 ```
 
 ---
 
-## ⚙️ Treatment Simulation Modes
+## ⚙️ How Patient Care Works (Manual Treatment Workflow)
 
-At startup, the operator chooses between two simulation modes:
+1. **Patient Registration:**
+   - Patient details are captured and validated (throws custom `InvalidPatientException` if name, age, or urgency are invalid).
+   - Saved to MySQL with `WAITING` status (or in-memory if MySQL is offline).
+   - Added to the appropriate urgency queue (`EMERGENCY`, `PRIORITY`, or `NORMAL`).
+   - Waiting doctor threads are signaled using `notifyAll()`.
 
-1. **Mode 1: Automatic Mode (30-second Timer):**
-   - Each doctor simulates care using `Thread.sleep(30000)` (30 seconds).
-   - The patient lifecycle strictly follows: `WAITING` -> `IN_TREATMENT` -> `COMPLETED`.
-   - After 30 seconds finish, the patient is marked `COMPLETED` and the doctor becomes `AVAILABLE` to pick up the next waiting patient.
+2. **Automatic Doctor Assignment:**
+   - An available doctor thread wakes up and atomically dequeues the highest-priority patient (`EMERGENCY > PRIORITY > NORMAL`, FIFO within urgency).
+   - Doctor transitions patient to `IN_TREATMENT` and updates MySQL.
 
-2. **Mode 2: Manual Demonstration Mode (Recommended for Viva):**
-   - Doctors automatically pick up patients and transition them to `IN_TREATMENT`.
-   - Doctors stay assigned to their patients indefinitely without burning CPU (using thread coordination with `wait()`).
-   - The operator can inspect the queue, doctor cards, and database at their own pace.
-   - To complete treatment, the operator selects **Option 8 (Complete Treatment Manually)** and chooses Doctor 1, 2, or 3.
-   - The doctor thread wakes up via `notifyAll()`, finalizes the record, and immediately pulls the next patient from the priority queue.
+3. **Persistent Treatment Hold (Zero Busy-Waiting):**
+   - The doctor thread suspends execution on a private monitor lock using `wait()`.
+   - The patient remains under treatment **indefinitely** without burning CPU.
+   - Pressing Enter or selecting other menu options does not complete treatment.
+
+4. **Operator-Driven Completion (Option 8):**
+   - The operator chooses **Option 8 (Complete Patient Treatment)**.
+   - The system displays only the doctors currently treating patients.
+   - The operator enters the Doctor ID (1, 2, or 3).
+   - The system prompts for confirmation (`Confirm completion of treatment for Patient #[ID] [Name]? (Y/N): `).
+   - Upon confirmation, `signalManualCompletion()` is called:
+     - Patient status updates to `COMPLETED` in MySQL.
+     - Doctor becomes `AVAILABLE`.
+     - Doctor automatically queries the queues and picks up the next waiting patient!
+   - Built-in protection prevents completing an idle doctor or completing a patient twice.
 
 ---
 
-## 🛠️ Java Concepts Demonstrated
+## 🛠️ Java Syllabus Concepts Demonstrated
 
 | Java Syllabus Topic | MediQueue V1.0 Implementation |
 |---|---|
@@ -79,7 +88,7 @@ At startup, the operator chooses between two simulation modes:
 | **Static Keyword** | `Doctor.doctorCount` counter tracking total instantiated doctors. |
 | **Interfaces** | `Runnable` implemented by `DoctorWorker`. |
 | **Collections** | `Queue<Patient>` implemented using `LinkedList` for FIFO queues; `ArrayList` for records. |
-| **Multithreading** | `Thread`, `Runnable`, `start()`, `sleep()`, `join()`, `interrupt()`. |
+| **Multithreading** | `Thread`, `Runnable`, `start()`, `join()`, `interrupt()`. |
 | **Synchronization** | `synchronized` methods, `wait()`, `notifyAll()`, producer-consumer model without busy-waiting. |
 | **Exception Handling** | Custom `InvalidPatientException` with `serialVersionUID`, `try-with-resources`, `SQLException`. |
 | **Database Programming** | `DriverManager`, `Connection`, `PreparedStatement`, `ResultSet`, generated keys. |
@@ -120,9 +129,7 @@ mediqueue/
 │   │   │   ├── Doctor.java
 │   │   │   ├── Patient.java
 │   │   │   ├── PatientStatus.java
-│   │   │   ├── Person.java
-│   │   │   ├── TreatmentMode.java
-│   │   │   └── Urgency.java
+│   │   │   └── Person.java
 │   │   ├── queue/
 │   │   │   └── HospitalQueue.java
 │   │   ├── service/
@@ -144,7 +151,6 @@ In Windows PowerShell or Command Prompt:
 ```powershell
 .\compile.bat
 ```
-*(Or manually: `javac -d out -cp "lib/mysql-connector-j-8.0.33.jar" src/main/java/mediqueue/**/*.java`)*
 
 ### Step 2: Run the Terminal Application
 ```powershell
@@ -153,7 +159,7 @@ In Windows PowerShell or Command Prompt:
 
 ### Step 3: (Optional) Connect to MySQL
 1. Open MySQL Workbench and execute `database/hospital.sql`.
-2. Copy `config.example.properties` to `config.properties` and add your MySQL password:
+2. Copy `config.example.properties` to `config.properties` and add your MySQL root password:
    ```properties
    db.url=jdbc:mysql://localhost:3306/mediqueue_db
    db.user=root
@@ -165,17 +171,21 @@ In Windows PowerShell or Command Prompt:
 
 ## 🎯 Viva Demonstration Walkthrough (How to Ace It)
 
-1. **Start in Manual Mode:**
-   - Launch `.\run.bat` and select `2` (Manual Demonstration Mode).
-2. **Demonstrate Priority Rule with Option 7:**
+1. **Launch MediQueue:**
+   - Launch `.\run.bat`. The application initializes doctors and directly displays the main menu.
+2. **Demonstrate Concurrency & Priority Rule with Option 7:**
    - Choose `7` (Run Automated Multithreading and Priority Demo).
    - Explain to the examiner:
      - 3 initial patients occupy Dr. Sharma, Dr. Verma, and Dr. Patel concurrently.
-     - While all 3 doctors are busy, we register a `NORMAL` patient, then a `PRIORITY` patient, and finally an `EMERGENCY` patient last.
-   - Point out that even though the Emergency patient arrived **last**, it is prioritized at the head of the emergency queue.
-3. **Demonstrate Manual Completion with Option 8:**
+     - While all 3 doctors are busy, we register a `NORMAL` patient first, then a `PRIORITY` patient, and finally an `EMERGENCY` patient last.
+     - Point out that even though the Emergency patient arrived **last**, it is prioritized at the head of the emergency queue.
+3. **Demonstrate Doctor Status (Option 3):**
+   - Press `3` to display the ASCII table showing all 3 doctors in `TREATING PATIENT` status.
+4. **Demonstrate Manual Completion & Auto-Assignment (Option 8):**
    - Select `8` and choose Doctor 1.
-   - Dr. Sharma completes the patient, transitions the status to `COMPLETED`, and immediately pulls the waiting `EMERGENCY` patient!
-4. **Demonstrate Thread Safety:**
-   - Explain that `getNextPatient()` in `HospitalQueue.java` is `synchronized`, so two doctors can never pull the same patient (atomic dequeue).
-   - Point out that the queue lock is **not** held during treatment delay (`Thread.sleep()`), allowing all doctors to work in parallel.
+   - Confirm completion (`Y`).
+   - Doctor 1 marks the current patient `COMPLETED`, updates MySQL, and immediately pulls the waiting `EMERGENCY` patient instead of the Normal patient that arrived earlier!
+5. **Demonstrate Double-Completion Protection:**
+   - Select `8` again and attempt to complete Doctor 1 immediately. The system cleanly reports that Doctor 1 was already completed or has no active patient.
+6. **Demonstrate File Handling & CSV Export (Option 6):**
+   - Press `6` to export all records to `exports/`. Open the CSV to demonstrate RFC 4180 escaping and Java stream formatting.

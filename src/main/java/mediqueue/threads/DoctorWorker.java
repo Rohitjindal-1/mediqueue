@@ -3,7 +3,6 @@ package mediqueue.threads;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
 import mediqueue.model.PatientStatus;
-import mediqueue.model.TreatmentMode;
 import mediqueue.queue.HospitalQueue;
 
 import java.time.LocalDateTime;
@@ -18,20 +17,15 @@ import java.time.LocalDateTime;
  *   - Runnable interface
  *   - Thread lifecycle (running -> waiting -> running -> terminated)
  *   - Producer-Consumer model (Doctor is Consumer)
- *   - Thread.sleep() for automatic treatment delay (30 seconds)
- *   - Inter-thread communication with wait() and notifyAll() for manual mode
- *   - Zero busy-waiting in manual mode
+ *   - Inter-thread communication with wait() and notifyAll() for manual completion
+ *   - Zero busy-waiting (thread is suspended on monitor lock until operator signals)
  *   - Thread-safe coordination without holding the shared queue lock
  */
 public class DoctorWorker implements Runnable {
 
-    // Configurable simulated treatment duration: 30 seconds
-    public static final int TREATMENT_DURATION_MS = 30_000;
-
     private final Doctor doctor;
     private final HospitalQueue hospitalQueue;
     private final DoctorUpdateListener listener;
-    private final TreatmentMode treatmentMode;
 
     // Lock object for manual completion coordination
     private final Object manualCompletionLock = new Object();
@@ -46,12 +40,10 @@ public class DoctorWorker implements Runnable {
         void onDoctorAvailable(Doctor doctor);
     }
 
-    public DoctorWorker(Doctor doctor, HospitalQueue hospitalQueue,
-                        DoctorUpdateListener listener, TreatmentMode treatmentMode) {
+    public DoctorWorker(Doctor doctor, HospitalQueue hospitalQueue, DoctorUpdateListener listener) {
         this.doctor = doctor;
         this.hospitalQueue = hospitalQueue;
         this.listener = listener;
-        this.treatmentMode = treatmentMode != null ? treatmentMode : TreatmentMode.AUTOMATIC;
     }
 
     @Override
@@ -77,27 +69,17 @@ public class DoctorWorker implements Runnable {
                 listener.onTreatmentStarted(doctor, patient);
             }
 
-            // Step 3: Treatment execution based on selected mode
-            if (treatmentMode == TreatmentMode.AUTOMATIC) {
-                // Mode 1: Automatic 30-second delay
-                try {
-                    Thread.sleep(TREATMENT_DURATION_MS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            } else {
-                // Mode 2: Manual Demonstration
-                // Block cleanly using wait() until operator triggers manual completion
-                synchronized (manualCompletionLock) {
-                    manualReleaseSignal = false;
-                    while (!manualReleaseSignal && !hospitalQueue.isShutdown()
-                            && !Thread.currentThread().isInterrupted()) {
-                        try {
-                            manualCompletionLock.wait();
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            break;
-                        }
+            // Step 3: Keep patient under treatment until operator manually completes it
+            // Block cleanly using wait() on manualCompletionLock — zero busy-waiting
+            synchronized (manualCompletionLock) {
+                manualReleaseSignal = false;
+                while (!manualReleaseSignal && !hospitalQueue.isShutdown()
+                        && !Thread.currentThread().isInterrupted()) {
+                    try {
+                        manualCompletionLock.wait();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
                     }
                 }
             }
@@ -116,7 +98,7 @@ public class DoctorWorker implements Runnable {
     }
 
     /**
-     * Signals this doctor thread to complete manual treatment and become available.
+     * Signals this doctor thread to complete treatment and become available.
      * Called by HospitalService when the operator triggers manual completion for this doctor.
      */
     public void signalManualCompletion() {
@@ -128,9 +110,5 @@ public class DoctorWorker implements Runnable {
 
     public Doctor getDoctor() {
         return doctor;
-    }
-
-    public TreatmentMode getTreatmentMode() {
-        return treatmentMode;
     }
 }

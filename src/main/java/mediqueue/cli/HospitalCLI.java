@@ -3,7 +3,6 @@ package mediqueue.cli;
 import mediqueue.exception.InvalidPatientException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
-import mediqueue.model.TreatmentMode;
 import mediqueue.model.Urgency;
 import mediqueue.service.HospitalService;
 import mediqueue.util.CSVExporter;
@@ -18,12 +17,12 @@ import java.util.Scanner;
  * HospitalCLI — Professional Terminal Interface for MediQueue V1.0.
  *
  * Highlights:
- *   - Clean ASCII formatting (no broken Unicode or emojis in Windows terminal)
- *   - Background threads log to an in-memory buffer without disrupting user input
- *   - Startup mode selection (Automatic 30s vs. Manual Demonstration)
- *   - Complete Treatment Manually (Option 8) with zero busy-waiting
+ *   - Direct startup into main menu without mode selection prompts
+ *   - Clean ASCII formatting (no emojis or unsupported Unicode symbols)
+ *   - Complete Patient Treatment (Option 8) with confirmation prompt
+ *   - Atomic thread coordination with zero busy-waiting
  *   - Live queue, doctor, and patient tables
- *   - Automated viva demonstration (Option 7) showing concurrency & priority
+ *   - Background logging buffered safely to avoid console collisions
  */
 public class HospitalCLI {
 
@@ -40,14 +39,13 @@ public class HospitalCLI {
 
     public void start() {
         printBanner();
-        selectTreatmentMode();
 
-        // Start background doctor threads in the selected mode
+        // Start background doctor threads immediately
         service.start();
 
-        System.out.println("[INIT] 3 Doctor threads started successfully in "
-                + service.getTreatmentMode().getDisplayName() + ".");
-        System.out.println("[INIT] Background logging buffered safely to avoid console collisions.\n");
+        System.out.println("[INIT] Connected to MySQL: " + (dbConnected ? "YES (mediqueue_db)" : "NO (In-Memory Fallback)"));
+        System.out.println("[INIT] 3 Doctor threads initialized (Dr. Sharma, Dr. Verma, Dr. Patel).");
+        System.out.println("[INIT] Manual treatment workflow active. Ready for patient management.\n");
 
         boolean running = true;
         while (running) {
@@ -92,7 +90,7 @@ public class HospitalCLI {
             }
 
             try {
-                Thread.sleep(400);
+                Thread.sleep(300);
             } catch (InterruptedException ignored) {}
         }
     }
@@ -105,23 +103,8 @@ public class HospitalCLI {
         System.out.println("========================================================================");
         System.out.println("Database Status : " + (dbConnected ? "CONNECTED (MySQL mediqueue_db)" : "OFFLINE (In-Memory Fallback Mode)"));
         System.out.println("Active Doctors  : Dr. Sharma (Doc 1), Dr. Verma (Doc 2), Dr. Patel (Doc 3)");
+        System.out.println("Workflow Mode   : Operator-Driven Manual Patient Treatment");
         System.out.println("========================================================================");
-    }
-
-    private void selectTreatmentMode() {
-        System.out.println("\nSelect Treatment Simulation Mode:");
-        System.out.println("  [1] Automatic Mode  : 30-second treatment delay using Thread.sleep()");
-        System.out.println("  [2] Manual Mode     : Doctors stay IN_TREATMENT until manually completed (Option 8)");
-        System.out.print("Enter mode choice (1 or 2) [Default: 1]: ");
-
-        String choice = scanner.nextLine().trim();
-        if ("2".equals(choice)) {
-            service.setTreatmentMode(TreatmentMode.MANUAL);
-            System.out.println("[MODE] Selected: Manual Demonstration Mode.");
-        } else {
-            service.setTreatmentMode(TreatmentMode.AUTOMATIC);
-            System.out.println("[MODE] Selected: Automatic Mode (30-second treatment duration).");
-        }
     }
 
     private void printMenu() {
@@ -133,11 +116,7 @@ public class HospitalCLI {
         System.out.println("  [5] Search Patient by Name or ID");
         System.out.println("  [6] Export Patient Records to CSV");
         System.out.println("  [7] Run Automated Multithreading and Priority Demo");
-        if (service.getTreatmentMode() == TreatmentMode.MANUAL) {
-            System.out.println("  [8] Complete Treatment Manually (Manual Mode ACTIVE)");
-        } else {
-            System.out.println("  [8] Complete Treatment Manually (Automatic Mode)");
-        }
+        System.out.println("  [8] Complete Patient Treatment");
         System.out.println("  [9] Exit Application");
         System.out.println("===========================================================");
     }
@@ -196,7 +175,7 @@ public class HospitalCLI {
     }
 
     private void displayDoctorStatus() {
-        System.out.println("\n--- [3] Live Doctor Thread Status (" + service.getTreatmentMode().getDisplayName() + ") ---");
+        System.out.println("\n--- [3] Live Doctor Thread Status ---");
         List<Doctor> doctors = service.getDoctors();
         System.out.println("+----+-------------------------+----------------------+------------------------------------+");
         System.out.println("| ID | Doctor Name             | Status               | Current Assignment                 |");
@@ -279,7 +258,7 @@ public class HospitalCLI {
 
     /**
      * Option 7: Automated Viva Demonstration
-     * 1. Occupies all 3 doctors first using synthetic patients.
+     * 1. Occupies all 3 doctors first using 3 initial synthetic patients.
      * 2. Registers additional Normal, Priority, and Emergency patients while doctors are busy.
      * 3. Demonstrates concurrent treatment, priority ordering (Emergency first), and FIFO.
      */
@@ -297,7 +276,7 @@ public class HospitalCLI {
             service.registerPatient("Demo-Doc3-Pat", "50", "Appendicitis", Urgency.EMERGENCY);
             Thread.sleep(800);
 
-            System.out.println("\n[STATUS CHECK] All 3 doctors should now be busy concurrently:");
+            System.out.println("\n[STATUS CHECK] All 3 doctors are now actively treating patients concurrently:");
             for (Doctor doc : service.getDoctors()) {
                 Patient cur = doc.getCurrentPatient();
                 String pInfo = cur != null ? ("#" + cur.getPatientId() + " " + cur.getName() + " [" + cur.getUrgency() + "]") : "Idle";
@@ -318,22 +297,16 @@ public class HospitalCLI {
             service.registerPatient("Demo-Emergency-Cardiac", "68", "Cardiac Arrest", Urgency.EMERGENCY);
             Thread.sleep(800);
 
-            System.out.println("\n[QUEUE VERIFICATION] Current waiting queues before doctor becomes free:");
+            System.out.println("\n[QUEUE VERIFICATION] Current waiting queues before any doctor is completed:");
             System.out.println("  * Emergency Queue : " + service.getEmergencyWaitingCount() + " waiting");
             System.out.println("  * Priority Queue  : " + service.getPriorityWaitingCount() + " waiting");
             System.out.println("  * Normal Queue    : " + service.getNormalWaitingCount() + " waiting");
 
             System.out.println("\n[PRIORITY PROOF] Priority Rule: EMERGENCY > PRIORITY > NORMAL.");
-            System.out.println("Even though 'Demo-Emergency-Cardiac' was registered LAST, it sits at the head");
-            System.out.println("of the emergency queue and will be picked up FIRST by whichever doctor frees up!\n");
-
-            if (service.getTreatmentMode() == TreatmentMode.MANUAL) {
-                System.out.println("You are in MANUAL MODE! Use Option 8 to complete Doctor 1, 2, or 3,");
-                System.out.println("and watch Doctor immediately pick up 'Demo-Emergency-Cardiac' first!");
-            } else {
-                System.out.println("In AUTOMATIC MODE, doctors will complete their 30s treatment automatically.");
-                System.out.println("Check Option 3 in a few moments to see the Emergency patient assigned first!");
-            }
+            System.out.println("Even though 'Demo-Emergency-Cardiac' was registered LAST, it is positioned");
+            System.out.println("at the head of the emergency queue and will be pulled FIRST when a doctor is completed!");
+            System.out.println("\n👉 Use Option 8 (Complete Patient Treatment) and choose Doctor 1, 2, or 3");
+            System.out.println("   to observe the doctor pull 'Demo-Emergency-Cardiac' immediately!\n");
 
         } catch (Exception e) {
             System.out.println("[ERROR] Demo execution error: " + e.getMessage());
@@ -341,28 +314,21 @@ public class HospitalCLI {
     }
 
     /**
-     * Option 8: Complete Treatment Manually
+     * Option 8: Complete Patient Treatment (Manual completion with confirmation)
      */
     private void handleManualCompletion() {
-        System.out.println("\n--- [8] Complete Treatment Manually ---");
-        if (service.getTreatmentMode() != TreatmentMode.MANUAL) {
-            System.out.println("[INFO] System is currently running in AUTOMATIC MODE (30-second timer).");
-            System.out.println("       Manual completion is only active when Manual Mode was selected at startup.");
-            System.out.println("       (Doctors will complete automatically after 30 seconds).\n");
-            return;
-        }
+        System.out.println("\n--- [8] Complete Patient Treatment ---");
 
         List<Doctor> doctors = service.getDoctors();
         boolean anyBusy = false;
-        System.out.println("Current Doctor Status:");
+
+        System.out.println("Doctors Currently Treating Patients:");
         for (Doctor doc : doctors) {
             if (!doc.isAvailable() && doc.getCurrentPatient() != null) {
                 anyBusy = true;
                 Patient p = doc.getCurrentPatient();
                 System.out.println("  Doctor ID [" + doc.getDoctorId() + "] : " + doc.getName()
-                        + " -> TREATING Patient #" + p.getPatientId() + " " + p.getName() + " [" + p.getUrgency() + "]");
-            } else {
-                System.out.println("  Doctor ID [" + doc.getDoctorId() + "] : " + doc.getName() + " -> AVAILABLE (Idle)");
+                        + " -> Patient #" + p.getPatientId() + " " + p.getName() + " [" + p.getUrgency() + "]");
             }
         }
 
@@ -377,7 +343,7 @@ public class HospitalCLI {
         try {
             docId = Integer.parseInt(docInput);
         } catch (NumberFormatException e) {
-            System.out.println("[ERROR] Invalid Doctor ID.\n");
+            System.out.println("[ERROR] Invalid Doctor ID. Please enter 1, 2, or 3.\n");
             return;
         }
 
@@ -386,12 +352,35 @@ public class HospitalCLI {
             return;
         }
 
-        String completedPatient = service.completeDoctorTreatmentManually(docId);
-        if (completedPatient != null) {
-            System.out.println("\n[OK] Treatment completed successfully for Patient " + completedPatient + "!");
-            System.out.println("     Doctor is now AVAILABLE and will automatically pick up the next waiting patient.\n");
+        Doctor selectedDoc = null;
+        for (Doctor d : doctors) {
+            if (d.getDoctorId() == docId) {
+                selectedDoc = d;
+                break;
+            }
+        }
+
+        if (selectedDoc == null || selectedDoc.isAvailable() || selectedDoc.getCurrentPatient() == null) {
+            System.out.println("\n[NOTICE] Doctor " + docId + " is not currently treating any patient.\n");
+            return;
+        }
+
+        Patient patient = selectedDoc.getCurrentPatient();
+        System.out.print("Confirm completion of treatment for Patient #" + patient.getPatientId()
+                + " " + patient.getName() + " by " + selectedDoc.getName() + "? (Y/N): ");
+        String confirm = scanner.nextLine().trim();
+
+        if (!"Y".equalsIgnoreCase(confirm) && !"YES".equalsIgnoreCase(confirm)) {
+            System.out.println("[INFO] Treatment completion cancelled by operator.\n");
+            return;
+        }
+
+        String completedSummary = service.completeDoctorTreatmentManually(docId);
+        if (completedSummary != null) {
+            System.out.println("\n[OK] Treatment completed successfully for Patient " + completedSummary + "!");
+            System.out.println("     " + selectedDoc.getName() + " is now AVAILABLE and automatically checks queues for next patient.\n");
         } else {
-            System.out.println("\n[NOTICE] Doctor " + docId + " is not currently treating any patient (or ID is invalid).\n");
+            System.out.println("\n[NOTICE] Doctor " + docId + " was already completed or has no active patient.\n");
         }
     }
 

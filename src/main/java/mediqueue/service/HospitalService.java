@@ -6,13 +6,11 @@ import mediqueue.exception.InvalidPatientException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
 import mediqueue.model.PatientStatus;
-import mediqueue.model.TreatmentMode;
 import mediqueue.model.Urgency;
 import mediqueue.queue.HospitalQueue;
 import mediqueue.threads.DoctorWorker;
 
 import java.sql.SQLException;
-import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -28,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   - Service layer architecture
  *   - Thread lifecycle & coordination
  *   - Clean decoupled activity logging buffer
- *   - Mode-based treatment simulation (Automatic 30s vs. Manual Demonstration)
+ *   - Manual treatment completion workflow (operator-driven with zero busy-waiting)
  *   - Dual database / in-memory fallback
  */
 public class HospitalService implements DoctorWorker.DoctorUpdateListener {
@@ -45,7 +43,8 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
     private final AtomicInteger inMemoryIdCounter;
     private final List<String> activityLogs;
 
-    private TreatmentMode treatmentMode;
+    // Mutex lock to ensure manual completion is strictly atomic and cannot complete twice
+    private final Object completionLock = new Object();
 
     public interface ServiceUpdateListener {
         void onDataChanged();
@@ -54,11 +53,6 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
     }
 
     public HospitalService() {
-        this(TreatmentMode.AUTOMATIC);
-    }
-
-    public HospitalService(TreatmentMode mode) {
-        this.treatmentMode = mode != null ? mode : TreatmentMode.AUTOMATIC;
         this.queue = new HospitalQueue();
         this.patientDAO = new PatientDAO();
         this.doctors = new ArrayList<>();
@@ -73,14 +67,6 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         this.queue.setLogListener(this::log);
 
         initializeDoctors();
-    }
-
-    public void setTreatmentMode(TreatmentMode mode) {
-        this.treatmentMode = mode != null ? mode : TreatmentMode.AUTOMATIC;
-    }
-
-    public TreatmentMode getTreatmentMode() {
-        return treatmentMode;
     }
 
     public void addUpdateListener(ServiceUpdateListener listener) {
@@ -143,15 +129,14 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         doctorWorkers.clear();
         doctorThreads.clear();
         for (Doctor doctor : doctors) {
-            DoctorWorker worker = new DoctorWorker(doctor, queue, this, treatmentMode);
+            DoctorWorker worker = new DoctorWorker(doctor, queue, this);
             doctorWorkers.add(worker);
             Thread t = new Thread(worker, doctor.getName() + "-Thread");
             doctorThreads.add(t);
             t.start();
         }
 
-        log("[SYSTEM] Hospital service active. 3 doctor threads initialized in "
-                + treatmentMode.getDisplayName() + " mode.");
+        log("[SYSTEM] Hospital service active. 3 doctor threads initialized for manual patient treatment.");
     }
 
     private void recoverPreviousSession() {
@@ -232,40 +217,45 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
     }
 
     /**
-     * Manual Mode: Completes treatment for a specific doctor manually.
+     * Completes treatment for a specific doctor manually.
+     * Thread-safe and atomic: prevents completing a patient twice or completing an idle doctor.
      *
      * @param doctorId 1, 2, or 3
-     * @return name of the completed patient if successful, or null if doctor was idle / invalid
+     * @return summary string of the completed patient if successful, or null if doctor was idle / invalid
      */
     public String completeDoctorTreatmentManually(int doctorId) {
-        Doctor targetDoctor = null;
-        DoctorWorker targetWorker = null;
+        synchronized (completionLock) {
+            Doctor targetDoctor = null;
+            DoctorWorker targetWorker = null;
 
-        for (int i = 0; i < doctors.size(); i++) {
-            if (doctors.get(i).getDoctorId() == doctorId) {
-                targetDoctor = doctors.get(i);
-                targetWorker = doctorWorkers.get(i);
-                break;
+            for (int i = 0; i < doctors.size(); i++) {
+                if (doctors.get(i).getDoctorId() == doctorId) {
+                    targetDoctor = doctors.get(i);
+                    targetWorker = doctorWorkers.get(i);
+                    break;
+                }
             }
+
+            if (targetDoctor == null || targetWorker == null) {
+                return null;
+            }
+
+            Patient patient = targetDoctor.getCurrentPatient();
+            // Verify doctor is actually busy and has an active patient in treatment
+            if (patient == null || targetDoctor.isAvailable()
+                    || patient.getStatus() == PatientStatus.COMPLETED) {
+                return null; // Doctor is not currently treating anyone, or patient is already completed
+            }
+
+            String patientSummary = "#" + patient.getPatientId() + " " + patient.getName();
+            log("[MANUAL] Operator completed treatment for " + targetDoctor.getName()
+                    + " treating Patient " + patientSummary);
+
+            // Signal worker thread to complete treatment and resume
+            targetWorker.signalManualCompletion();
+
+            return patientSummary;
         }
-
-        if (targetDoctor == null || targetWorker == null) {
-            return null;
-        }
-
-        Patient patient = targetDoctor.getCurrentPatient();
-        if (patient == null || targetDoctor.isAvailable()) {
-            return null; // Doctor is not currently treating anyone
-        }
-
-        String patientSummary = "#" + patient.getPatientId() + " " + patient.getName();
-        log("[MANUAL] Operator triggered manual completion for " + targetDoctor.getName()
-                + " treating Patient " + patientSummary);
-
-        // Signal worker thread to complete treatment
-        targetWorker.signalManualCompletion();
-
-        return patientSummary;
     }
 
     @Override
