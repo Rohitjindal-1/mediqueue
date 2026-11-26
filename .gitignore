@@ -1,0 +1,29 @@
+# Compiled class files
+out/
+*.class
+
+# IDE files
+.vscode/
+.idea/
+*.iml
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# MySQL Connector JAR (downloaded dependency)
+lib/
+
+# Local configuration with real credentials
+config.properties
+
+# Exported CSV files (patient data)
+exports/
+
+# Log files
+*.log
+
+# Temporary files
+*.tmp
+*.bak
