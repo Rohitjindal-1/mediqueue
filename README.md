@@ -1,191 +1,222 @@
-# MediQueue V1.0 — Smart Hospital Emergency & Multi-Queue Management System
+# MediQueue — Smart Hospital Emergency & Multi-Queue Management System
 
 > **Tagline:** Prioritize Care. Optimize Queues.  
-> **Course:** Programming in Java (B.E. Computer Science Engineering, Chitkara University)  
-> **Evaluation Mode:** Terminal-based Core Java Application with MySQL & JDBC  
+> **Evaluation:** CE-4 Final Java Project (Core Java, Java Swing, MySQL & JDBC)  
+> **Repository:** https://github.com/lakshya-thakral/MediQueue.git
 
 ---
 
-## 📌 Problem Statement
+## 1. Project Introduction
 
-In standard hospital emergency and outpatient departments, manual queue handling creates severe bottlenecks, erratic patient assignment, and life-threatening delays in attending to critical emergencies.
+**MediQueue** is a Core Java desktop application for hospital emergency triage and multi-queue patient management. It supports both a **Java Swing Dashboard** (`--gui`) and an **Interactive Terminal CLI** (default), backed by **MySQL via JDBC** with automatic in-memory fallback when the database is offline.
 
-**MediQueue V1.0** provides an operator-driven, priority-based multithreaded desktop terminal application. Patients are registered into urgency queues (`EMERGENCY`, `PRIORITY`, `NORMAL`) and three simulated doctor threads concurrently attend to them following strict medical urgency protocols.
+Patients are placed into three category-specific FIFO queues (`EMERGENCY`, `PRIORITY`, `NORMAL` / General) while three concurrent doctor threads treat patients simultaneously using synchronized producer-consumer coordination.
 
 ---
 
-## 🌟 Terminal Application Overview
+## 2. Problem Statement
 
-MediQueue V1.0 launches directly into the main menu without any preliminary mode selection prompts. It uses standard, clean ASCII characters compatible with any Windows PowerShell or Command Prompt:
+Traditional hospital reception desks often manage patient admissions manually or using a single first-come-first-served queue. This causes:
+- Life-threatening emergencies waiting behind routine checkups
+- Race conditions or duplicate assignments when multiple doctors attend patients concurrently
+- Lack of live visibility into doctor availability, queue backlogs, and category-wise hospital statistics
+
+---
+
+## 3. Objectives
+
+1. Enforce strict triage priority (**Emergency > Priority > General/Normal**) while preserving **FIFO ordering** within each category.
+2. Coordinate **3 concurrent doctor threads** safely without race conditions, duplicate patient assignments, deadlocks, or busy-waiting.
+3. Provide complete **MySQL JDBC CRUD** persistence (`Create`, `Read`, `Update`, `Delete`) with protections against modifying patients currently under treatment.
+4. Deliver live **Stream API analytics**, **CSV import/export** with validation, and a responsive **navy-teal-white Swing healthcare dashboard**.
+
+---
+
+## 4. Key Features
+
+- **Patient Registration & Validation:** Auto-generated or optional custom Patient ID with duplicate ID detection (`DuplicatePatientException`) and input validation (`InvalidPatientException`).
+- **Multi-Queue Triage Engine:** Three synchronized FIFO queues (`EMERGENCY`, `PRIORITY`, `NORMAL`) ensuring critical patients are always picked first.
+- **Concurrent Doctor Simulation:** 3 independent `DoctorWorker` threads (`Dr. Sharma`, `Dr. Verma`, `Dr. Patel`) using `wait()` / `notifyAll()` and operator-driven manual treatment completion (from both GUI cards and CLI).
+- **Complete Patient CRUD & Protections:** Search, filter by urgency/status, sort via Stream API, edit details (with automatic queue re-prioritization if urgency changes), and delete records—strictly blocking edits/deletes on `IN_TREATMENT` patients.
+- **Analytics & Reporting (Stream API):** Real-time snapshot totals, average age, distinct doctors, and a 3×3 Category × Status multidimensional matrix.
+- **CSV Import & Export:** RFC 4180 CSV export (`FileWriter`/`BufferedWriter`) and validated CSV import (`FileReader`/`BufferedReader`) with duplicate and malformed-row summary reporting.
+- **Graceful Shutdown & Crash Recovery:** Cleanly interrupts/joins doctor threads on exit and resets unfinished `IN_TREATMENT` records back to `WAITING` on startup.
+
+---
+
+## 5. Technologies Used
+
+- **Language:** Core Java (JDK 26 compatible; uses standard Java 17+ / Core Java APIs)
+- **GUI:** Java Swing (`javax.swing`, `java.awt`)
+- **Database:** MySQL 8.0 + JDBC (`mysql-connector-j-8.0.33.jar`)
+- **File I/O:** Java Character Streams (`FileReader`, `BufferedReader`, `FileWriter`, `BufferedWriter`)
+- **Build & Run:** Batch scripts (`compile.bat`, `run-gui.bat`, `run.bat`)
+
+---
+
+## 6. Project Architecture
+
+MediQueue follows a layered architecture using the **Producer-Consumer** pattern:
+- **Presentation Layer (`mediqueue.gui`, `mediqueue.cli`):** `HospitalDashboard` (Swing UI + `SwingWorker` + `SwingUtilities.invokeLater`) and `HospitalCLI`.
+- **Service & Analytics Layer (`mediqueue.service`):** `HospitalService` coordinates `HashMap` ID indexing, `HashSet` duplicate detection, DAO persistence, threads, and `AnalyticsService`.
+- **Queue & Threading Layer (`mediqueue.queue`, `mediqueue.threads`):** `HospitalQueue` (`QueueOperations`) and `DoctorWorker` (`Runnable`).
+- **Persistence Layer (`mediqueue.database`):** `DatabaseConnection` and `PatientDAO` using parameterized `PreparedStatement` and `try-with-resources`.
+
+---
+
+## 7. Class & Package Structure
 
 ```text
-========================================================================
-     MediQueue V1.0 -- Hospital Emergency & Queue Management System     
-                Prioritize Care. Optimize Queues.                       
-========================================================================
-Database Status : CONNECTED (MySQL mediqueue_db) / OFFLINE (Fallback)
-Active Doctors  : Dr. Sharma (Doc 1), Dr. Verma (Doc 2), Dr. Patel (Doc 3)
-Workflow Mode   : Operator-Driven Manual Patient Treatment
-========================================================================
-[INIT] Connected to MySQL: YES (mediqueue_db)
-[INIT] 3 Doctor threads initialized (Dr. Sharma, Dr. Verma, Dr. Patel).
-[INIT] Manual treatment workflow active. Ready for patient management.
-
-======================== MAIN MENU ========================
-  [1] Register New Patient
-  [2] View Waiting Queues and Summary
-  [3] View Live Doctor Status
-  [4] View All Patient Records and Treatment History
-  [5] Search Patient by Name or ID
-  [6] Export Patient Records to CSV
-  [7] Run Queue Simulation
-  [8] Complete Patient Treatment
-  [9] Exit Application
-===========================================================
-Enter your choice (1-9):
-```
-
----
-
-## ⚙️ How Patient Care Works (Manual Treatment Workflow)
-
-1. **Patient Registration:**
-   - Patient details are captured and validated (throws custom `InvalidPatientException` if name, age, or urgency are invalid).
-   - Saved to MySQL with `WAITING` status (or in-memory if MySQL is offline).
-   - Added to the appropriate urgency queue (`EMERGENCY`, `PRIORITY`, or `NORMAL`).
-   - Waiting doctor threads are signaled using `notifyAll()`.
-
-2. **Automatic Doctor Assignment:**
-   - An available doctor thread wakes up and atomically dequeues the highest-priority patient (`EMERGENCY > PRIORITY > NORMAL`, FIFO within urgency).
-   - Doctor transitions patient to `IN_TREATMENT` and updates MySQL.
-
-3. **Persistent Treatment Hold (Zero Busy-Waiting):**
-   - The doctor thread suspends execution on a private monitor lock using `wait()`.
-   - The patient remains under treatment **indefinitely** without burning CPU.
-   - Pressing Enter or selecting other menu options does not complete treatment.
-
-4. **Operator-Driven Completion (Option 8):**
-   - The operator chooses **Option 8 (Complete Patient Treatment)**.
-   - The system displays only the doctors currently treating patients.
-   - The operator enters the Doctor ID (1, 2, or 3).
-   - The system prompts for confirmation (`Confirm completion of treatment for Patient #[ID] [Name]? (Y/N): `).
-   - Upon confirmation, `signalManualCompletion()` is called:
-     - Patient status updates to `COMPLETED` in MySQL.
-     - Doctor becomes `AVAILABLE`.
-     - Doctor automatically queries the queues and picks up the next waiting patient!
-   - Built-in protection prevents completing an idle doctor or completing a patient twice.
-
----
-
-## 🛠️ Java Syllabus Concepts Demonstrated
-
-| Java Syllabus Topic | MediQueue V1.0 Implementation |
-|---|---|
-| **Abstraction** | `Person` abstract class defining common attributes and abstract `getRole()` method. |
-| **Inheritance** | `Patient` and `Doctor` both extend `Person`. |
-| **Polymorphism** | Dynamic method dispatch overriding `getRole()` returning `"Patient"` or `"Doctor"`. |
-| **Encapsulation** | Private instance variables with getters/setters across all model classes. |
-| **Static Keyword** | `Doctor.doctorCount` counter tracking total instantiated doctors. |
-| **Interfaces** | `Runnable` implemented by `DoctorWorker`. |
-| **Collections** | `Queue<Patient>` implemented using `LinkedList` for FIFO queues; `ArrayList` for records. |
-| **Multithreading** | `Thread`, `Runnable`, `start()`, `join()`, `interrupt()`. |
-| **Synchronization** | `synchronized` methods, `wait()`, `notifyAll()`, producer-consumer model without busy-waiting. |
-| **Exception Handling** | Custom `InvalidPatientException` with `serialVersionUID`, `try-with-resources`, `SQLException`. |
-| **Database Programming** | `DriverManager`, `Connection`, `PreparedStatement`, `ResultSet`, generated keys. |
-| **File I/O & Streams** | `BufferedWriter`, `FileWriter`, Java Stream API & Lambdas for sorting and CSV generation. |
-
----
-
-## 📁 Project Structure
-
-```text
-mediqueue/
+MediQueue/
 ├── .gitignore
-├── config.example.properties     # Template configuration for MySQL credentials
-├── compile.bat                   # Batch script to compile all classes
-├── run.bat                       # Launch Terminal CLI mode (Default)
-├── run-gui.bat                   # Launch Swing GUI mode (Reserved for V2.0)
+├── compile.bat
+├── run.bat                                # Launch Terminal CLI mode
+├── run-gui.bat                            # Launch Java Swing GUI mode
+├── config.example.properties              # Safe template for MySQL config
 ├── database/
-│   └── hospital.sql              # MySQL database setup script
+│   └── hospital.sql                       # Non-destructive MySQL schema script
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── FUTURE_SCOPE.md
+│   └── TEST_CASES.md
+├── TEST_CASES.md                          # Detailed 17-case verification report
+├── CHANGELOG.md
 ├── lib/
 │   └── mysql-connector-j-8.0.33.jar
-├── docs/
-│   ├── ARCHITECTURE.md           # System design & Mermaid diagrams
-│   ├── TEST_CASES.md             # Formal test execution log
-│   └── FUTURE_SCOPE.md           # Roadmap for V2.0 evaluation
-├── src/
-│   ├── main/java/mediqueue/
-│   │   ├── Main.java             # Entry point (CLI default)
-│   │   ├── cli/
-│   │   │   └── HospitalCLI.java  # Terminal menu & ASCII tables
-│   │   ├── database/
-│   │   │   ├── DatabaseConnection.java
-│   │   │   └── PatientDAO.java
-│   │   ├── exception/
-│   │   │   └── InvalidPatientException.java
-│   │   ├── gui/
-│   │   │   └── HospitalDashboard.java (Preserved for V2.0)
-│   │   ├── model/
-│   │   │   ├── Doctor.java
-│   │   │   ├── Patient.java
-│   │   │   ├── PatientStatus.java
-│   │   │   └── Person.java
-│   │   ├── queue/
-│   │   │   └── HospitalQueue.java
-│   │   ├── service/
-│   │   │   └── HospitalService.java
-│   │   ├── threads/
-│   │   │   └── DoctorWorker.java
-│   │   └── util/
-│   │       └── CSVExporter.java
-│   └── test/java/mediqueue/test/
-│       └── HospitalSimulationTest.java
+└── src/
+    ├── main/java/mediqueue/
+    │   ├── Main.java                      # Application entry point (--gui or CLI)
+    │   ├── cli/
+    │   │   └── HospitalCLI.java           # Terminal menu interface
+    │   ├── database/
+    │   │   ├── DatabaseConnection.java    # JDBC connection loader/tester
+    │   │   └── PatientDAO.java            # Parameterized JDBC CRUD operations
+    │   ├── exception/
+    │   │   ├── DuplicatePatientException.java
+    │   │   ├── InvalidPatientException.java
+    │   │   └── PatientOperationException.java
+    │   ├── gui/
+    │   │   └── HospitalDashboard.java     # Navy/Teal/White Swing dashboard
+    │   ├── model/
+    │   │   ├── Doctor.java
+    │   │   ├── Identifiable.java
+    │   │   ├── Patient.java
+    │   │   ├── PatientReport.java
+    │   │   ├── PatientStatus.java
+    │   │   ├── Person.java
+    │   │   └── Urgency.java
+    │   ├── queue/
+    │   │   ├── HospitalQueue.java
+    │   │   └── QueueOperations.java
+    │   ├── service/
+    │   │   ├── AnalyticsService.java      # Stream API analytics, filter & sort
+    │   │   └── HospitalService.java       # Central controller & thread manager
+    │   ├── threads/
+    │   │   └── DoctorWorker.java          # Concurrent doctor Runnable
+    │   └── util/
+    │       ├── CSVExporter.java
+    │       ├── CSVImporter.java
+    │       └── CSVImportResult.java
+    └── test/java/mediqueue/test/
+        └── HospitalSimulationTest.java    # 17 automated verification test cases
 ```
 
 ---
 
-## 🚀 How to Compile and Run in Terminal
+## 8. Database Design
 
-### Step 1: Compile the Project
-In Windows PowerShell or Command Prompt:
-```powershell
-.\compile.bat
-```
+Database: `mediqueue_db` | Table: `patients`
 
-### Step 2: Run the Terminal Application
-```powershell
-.\run.bat
-```
+| Column | Type | Constraints / Notes |
+|---|---|---|
+| `patient_id` | `INT` | `AUTO_INCREMENT PRIMARY KEY` |
+| `name` | `VARCHAR(100)` | `NOT NULL` |
+| `age` | `INT` | `NOT NULL`, `CHECK (age > 0 AND age <= 150)` |
+| `symptoms` | `TEXT` | `NOT NULL` |
+| `urgency` | `VARCHAR(20)` | `NOT NULL DEFAULT 'NORMAL'`, `CHECK IN ('EMERGENCY','PRIORITY','NORMAL')` |
+| `status` | `VARCHAR(20)` | `NOT NULL DEFAULT 'WAITING'`, `CHECK IN ('WAITING','IN_TREATMENT','COMPLETED')` |
+| `assigned_doctor` | `VARCHAR(100)` | Nullable |
+| `registered_at` | `DATETIME` | `NOT NULL DEFAULT CURRENT_TIMESTAMP` |
+| `treatment_started_at` | `DATETIME` | Nullable |
+| `treatment_completed_at` | `DATETIME` | Nullable |
 
-### Step 3: (Optional) Connect to MySQL
-1. Open MySQL Workbench and execute `database/hospital.sql`.
-2. Copy `config.example.properties` to `config.properties` and add your MySQL root password:
-   ```properties
-   db.url=jdbc:mysql://localhost:3306/mediqueue_db
-   db.user=root
-   db.password=YourActualPasswordHere
+---
+
+## 9. Java Syllabus Concepts Implemented
+
+| Syllabus Area | Implementation in MediQueue |
+|---|---|
+| **OOP (Classes, Inheritance, Polymorphism, Abstraction)** | Abstract `Person`, subclasses `Patient` and `Doctor`, interfaces `Identifiable`, `QueueOperations`, `Runnable`, `Comparable<Patient>`, `static doctorCount`, `this` & `super` |
+| **Collections & Generics** | `ArrayList`, `LinkedList`/`Queue<Patient>`, `HashMap<Integer, Patient>`, `HashSet<Integer>`, `Iterator` (`removePatientById`), `Comparable`/`Comparator`, generic `filterList`/`sortList` |
+| **Multithreading & Synchronization** | 3 `DoctorWorker` threads, `synchronized` queue methods, `wait()`/`notifyAll()` inside guarded `while` loops, `start()`, `sleep()`, `join()`, `interrupt()`, `SwingUtilities.invokeLater()`, `SwingWorker` |
+| **JDBC & MySQL** | `DriverManager`, `Connection`, `PreparedStatement`, `ResultSet`, `executeQuery()`, `executeUpdate()`, generated keys, `try-with-resources` |
+| **Lambda Expressions & Stream API** | `AnalyticsService` using `filter()`, `map()`, `mapToInt()`, `sorted()`, `count()`, `distinct()`, `Collectors.groupingBy()`, method references |
+| **File Handling** | `CSVExporter` (`FileWriter`/`BufferedWriter`) and `CSVImporter` (`FileReader`/`BufferedReader`) with validation summary |
+| **Exception Handling** | Checked `InvalidPatientException` & `DuplicatePatientException`, unchecked `PatientOperationException`, `try/catch/finally`, multi-catch, `throw`/`throws` |
+| **Additional Concepts** | `StringBuilder` (CSV & report formatting), wrapper classes (`Integer`, `Long`, `Double`), multidimensional array (`int[3][3]` Category × Status matrix) |
+
+---
+
+## 10. Installation & MySQL Setup Instructions
+
+1. Ensure **Java JDK** (tested on JDK 26.0.1) and **MySQL Server 8.0** are installed, and `lib/mysql-connector-j-8.0.33.jar` is present.
+2. Run `database/hospital.sql` in MySQL Workbench or MySQL Shell:
+   ```sql
+   SOURCE database/hospital.sql;
    ```
-3. Restart `.\run.bat`. The header will confirm `CONNECTED (MySQL mediqueue_db)`.
+3. Copy `config.example.properties` to `config.properties` in the project root and fill in your local MySQL credentials (never commit `config.properties`).
+4. *(Optional Branding)* Place a PNG logo at `assets/mediqueue-logo.png` to display it in the Swing dashboard header and taskbar icon.
 
 ---
 
-## 🎯 Viva Demonstration Walkthrough (How to Ace It)
+## 11. Compilation & Execution Commands
 
-1. **Launch MediQueue:**
-   - Launch `.\run.bat`. The application initializes doctors and directly displays the main menu.
-2. **Demonstrate Concurrency & Priority Rule with Option 7:**
-   - Choose `7` (Run Queue Simulation).
-   - Explain to the examiner:
-     - 3 initial patients occupy Dr. Sharma, Dr. Verma, and Dr. Patel concurrently.
-     - While all 3 doctors are busy, we register a `NORMAL` patient first, then a `PRIORITY` patient, and finally an `EMERGENCY` patient last.
-     - Point out that even though the Emergency patient arrived **last**, it is prioritized at the head of the emergency queue.
-3. **Demonstrate Doctor Status (Option 3):**
-   - Press `3` to display the ASCII table showing all 3 doctors in `TREATING PATIENT` status.
-4. **Demonstrate Manual Completion & Auto-Assignment (Option 8):**
-   - Select `8` and choose Doctor 1.
-   - Confirm completion (`Y`).
-   - Doctor 1 marks the current patient `COMPLETED`, updates MySQL, and immediately pulls the waiting `EMERGENCY` patient instead of the Normal patient that arrived earlier!
-5. **Demonstrate Double-Completion Protection:**
-   - Select `8` again and attempt to complete Doctor 1 immediately. The system cleanly reports that Doctor 1 was already completed or has no active patient.
-6. **Demonstrate File Handling & CSV Export (Option 6):**
-   - Press `6` to export all records to `exports/`. Open the CSV to demonstrate RFC 4180 escaping and Java stream formatting.
+### Using Batch Scripts (Windows)
+```bat
+compile.bat
+run-gui.bat
+```
+Or for Terminal CLI mode:
+```bat
+run.bat
+```
+
+### Using Direct `javac` / `java` Commands (PowerShell)
+```powershell
+# Compile main sources
+if (Test-Path out) { Remove-Item -Recurse -Force out }
+New-Item -ItemType Directory -Path out | Out-Null
+$files = Get-ChildItem -Recurse -Path src\main\java -Filter *.java | ForEach-Object { $_.FullName }
+javac -Xlint:-this-escape -d out -cp "lib\mysql-connector-j-8.0.33.jar" $files
+
+# Run Swing GUI
+java -cp "out;lib\mysql-connector-j-8.0.33.jar" mediqueue.Main --gui
+
+# Run Terminal CLI
+java -cp "out;lib\mysql-connector-j-8.0.33.jar" mediqueue.Main
+
+# Compile and run automated test suite (with MySQL tests)
+javac -Xlint:-this-escape -d out -cp "out;lib\mysql-connector-j-8.0.33.jar" src\test\java\mediqueue\test\HospitalSimulationTest.java
+java -cp "out;lib\mysql-connector-j-8.0.33.jar" mediqueue.test.HospitalSimulationTest --with-db
+```
+
+---
+
+## 12. Actual Test Results
+
+Executed `mediqueue.test.HospitalSimulationTest --with-db` on JDK 26.0.1 with local MySQL 8.0:
+
+- **Result:** **17 / 17 PASSED** (16 functional/DB test cases + Swing Dashboard EDT smoke test).
+- Verified: valid registration, invalid input rejection, duplicate ID rejection, Emergency > Priority > General priority, FIFO ordering, 3-doctor concurrency, zero duplicate assignment across 60 concurrent patients, double-completion guard, patient update + re-prioritization, patient deletion, edit/delete block during treatment, MySQL connectivity, MySQL persistence across restart, CSV export, CSV import with invalid/duplicate rows, Stream API analytics, and graceful shutdown.
+- Full breakdown available in [TEST_CASES.md](TEST_CASES.md).
+
+---
+
+## 13. Team Members
+
+| Name | Roll Number |
+|---|---|
+| Rohit | 2510990280 |
+| Lakshay | 2510990643 |
+| Divyam | 2510990820 |
+| Shivam | 2510990789 |

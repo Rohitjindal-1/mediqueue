@@ -1,14 +1,11 @@
+-- ============================================================
+-- MediQueue — Safe MySQL Database Setup & Migration Script
+-- Non-destructive: safe to run on existing databases without data loss.
+-- ============================================================
 
-
--- Create the database (if it doesn't exist)
 CREATE DATABASE IF NOT EXISTS mediqueue_db;
-
--- Switch to the database
 USE mediqueue_db;
 
--- ============================================================
--- patients table — stores all patient records
--- ============================================================
 CREATE TABLE IF NOT EXISTS patients (
     patient_id              INT             AUTO_INCREMENT PRIMARY KEY,
     name                    VARCHAR(100)    NOT NULL,
@@ -21,15 +18,12 @@ CREATE TABLE IF NOT EXISTS patients (
     treatment_started_at    DATETIME        DEFAULT NULL,
     treatment_completed_at  DATETIME        DEFAULT NULL,
 
-    -- Constraints
     CONSTRAINT chk_age CHECK (age > 0 AND age <= 150),
     CONSTRAINT chk_urgency CHECK (urgency IN ('EMERGENCY', 'PRIORITY', 'NORMAL')),
     CONSTRAINT chk_status CHECK (status IN ('WAITING', 'IN_TREATMENT', 'COMPLETED'))
 );
 
--- ============================================================
--- Verify the table was created
--- ============================================================
+-- Verify existing table structure and row count without modifying data
 DESCRIBE patients;
-
-SELECT 'mediqueue_db setup complete!' AS message;
+SELECT COUNT(*) AS total_existing_patients FROM patients;
+SELECT 'mediqueue_db setup verified successfully!' AS message;

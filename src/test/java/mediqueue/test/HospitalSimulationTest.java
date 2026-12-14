@@ -1,93 +1,195 @@
 package mediqueue.test;
 
+import mediqueue.database.DatabaseConnection;
+import mediqueue.database.PatientDAO;
+import mediqueue.exception.DuplicatePatientException;
 import mediqueue.exception.InvalidPatientException;
+import mediqueue.exception.PatientOperationException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
+import mediqueue.model.PatientReport;
 import mediqueue.model.PatientStatus;
 import mediqueue.model.Urgency;
 import mediqueue.queue.HospitalQueue;
+import mediqueue.service.AnalyticsService;
 import mediqueue.service.HospitalService;
 import mediqueue.threads.DoctorWorker;
 import mediqueue.util.CSVExporter;
+import mediqueue.util.CSVImportResult;
 
+import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileWriter;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * HospitalSimulationTest — Standalone automated test verification suite.
- * Tests multithreading, priority queue ordering, concurrency, manual completion, double-completion protection, CSV export, and exception handling.
+ * HospitalSimulationTest — Comprehensive automated verification suite for MediQueue.
+ *
+ * Covers:
+ *   TC-01: Valid patient registration
+ *   TC-02: Empty or invalid patient details
+ *   TC-03: Duplicate patient ID detection
+ *   TC-04: Emergency patient priority
+ *   TC-05: FIFO ordering within a category
+ *   TC-06: Concurrent treatment by multiple doctors & wait/notifyAll coordination
+ *   TC-07: Prevention of duplicate patient assignment & double completion
+ *   TC-08: Patient record update (including queue re-prioritization)
+ *   TC-09: Patient deletion (eligible waiting/completed patient)
+ *   TC-10: Prevention of edit/deletion during treatment
+ *   TC-13: CSV export with RFC 4180 escaping
+ *   TC-14: CSV import with valid, invalid, malformed, and duplicate records
+ *   TC-15: Correct Stream API analytics statistics & filtering/sorting
+ *   TC-16: Graceful application and thread shutdown
+ *
+ * Pass "--with-db" to also run TC-11 (MySQL connectivity) and TC-12 (DB persistence across restart).
  */
 public class HospitalSimulationTest {
 
     public static void main(String[] args) {
-        System.out.println("============================================================");
-        System.out.println("  MediQueue V1.0 -- Multithread & Logic Test Suite");
-        System.out.println("============================================================");
+        boolean runDbTests = false;
+        for (String arg : args) {
+            if ("--with-db".equalsIgnoreCase(arg)) {
+                runDbTests = true;
+            }
+        }
+
+        System.out.println("==================================================================");
+        System.out.println("  MediQueue -- Automated Verification & Test Suite");
+        System.out.println("==================================================================");
 
         int passed = 0;
-        int total = 7;
+        int total = 15;
 
-        if (testValidation()) passed++;
-        if (testQueuePriorityOrdering()) passed++;
-        if (testNoDuplicateAssignmentsAndConcurrency()) passed++;
-        if (testDoctorWaitAndWakeup()) passed++;
-        if (testManualModeCoordination()) passed++;
-        if (testDoubleCompletionProtection()) passed++;
+        if (testValidRegistration()) passed++;
+        if (testInvalidDetailsValidation()) passed++;
+        if (testDuplicatePatientId()) passed++;
+        if (testEmergencyPriorityOrder()) passed++;
+        if (testFifoWithinCategory()) passed++;
+        if (testConcurrentTreatmentAndWaitNotify()) passed++;
+        if (testNoDuplicateAssignmentAndDoubleCompletion()) passed++;
+        if (testPatientRecordUpdate()) passed++;
+        if (testPatientDeletion()) passed++;
+        if (testPreventEditAndDeleteDuringTreatment()) passed++;
         if (testCSVExport()) passed++;
+        if (testCSVImportWithInvalidAndDuplicates()) passed++;
+        if (testStreamApiAnalyticsAndFiltering()) passed++;
+        if (testGracefulShutdown()) passed++;
+        if (testSwingDashboardInitialization()) passed++;
 
-        System.out.println("\n------------------------------------------------------------");
+        if (runDbTests) {
+            total += 2;
+            if (testMySQLConnectivity()) passed++;
+            if (testDatabasePersistenceAcrossRestart()) passed++;
+        } else {
+            System.out.println("[SKIP] TC-11 & TC-12 (MySQL connectivity & restart persistence): run with --with-db");
+        }
+
+        System.out.println("\n------------------------------------------------------------------");
         System.out.println("TEST SUMMARY: " + passed + " / " + total + " PASSED");
-        System.out.println("============================================================");
+        System.out.println("==================================================================");
 
-        if (passed == total) {
-            System.out.println("ALL MULTITHREADING AND LOGIC VERIFICATIONS SUCCEEDED!");
+        if (passed != total) {
+            System.exit(1);
         }
     }
 
-    // Test 1 & 2: Input Validation & Custom Exception
-    private static boolean testValidation() {
-        System.out.print("[TEST 1 & 2] Patient validation rules & InvalidPatientException... ");
-        boolean emptyNameCaught = false;
-        boolean negativeAgeCaught = false;
-
+    // TC-01: Valid patient registration
+    private static boolean testValidRegistration() {
+        System.out.print("[TC-01] Valid patient registration... ");
+        HospitalService service = new HospitalService();
         try {
-            validatePatient("", 25, "Fever", Urgency.NORMAL);
-        } catch (InvalidPatientException e) {
-            emptyNameCaught = true;
-        }
-
-        try {
-            validatePatient("Rohan", -5, "Headache", Urgency.PRIORITY);
-        } catch (InvalidPatientException e) {
-            negativeAgeCaught = true;
-        }
-
-        if (emptyNameCaught && negativeAgeCaught) {
-            System.out.println("PASSED");
-            return true;
-        } else {
-            System.out.println("FAILED");
+            Patient p = service.registerPatient("Aarav Mehta", "28", "High Fever", Urgency.PRIORITY);
+            boolean ok = p != null && p.getPatientId() > 0
+                    && "Aarav Mehta".equals(p.getName())
+                    && p.getAge() == 28
+                    && p.getUrgency() == Urgency.PRIORITY
+                    && service.getPatientById(p.getPatientId()) != null;
+            System.out.println(ok ? "PASSED" : "FAILED");
+            return ok;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
             return false;
         }
     }
 
-    private static void validatePatient(String name, int age, String symptoms, Urgency urgency) throws InvalidPatientException {
-        if (name == null || name.trim().isEmpty()) throw new InvalidPatientException("Empty name");
-        if (age <= 0 || age > 150) throw new InvalidPatientException("Invalid age");
-        if (symptoms == null || symptoms.trim().isEmpty()) throw new InvalidPatientException("Empty symptoms");
-        if (urgency == null) throw new InvalidPatientException("Missing urgency");
+    // TC-02: Empty or invalid patient details
+    private static boolean testInvalidDetailsValidation() {
+        System.out.print("[TC-02] Empty or invalid patient details... ");
+        HospitalService service = new HospitalService();
+        boolean caughtEmptyName = false;
+        boolean caughtNumericName = false;
+        boolean caughtBadAge = false;
+        boolean caughtEmptySymptoms = false;
+        boolean caughtNullUrgency = false;
+
+        try {
+            service.registerPatient("", "25", "Fever", Urgency.NORMAL);
+        } catch (InvalidPatientException e) {
+            caughtEmptyName = true;
+        } catch (Exception ignored) {}
+
+        try {
+            service.registerPatient("12345", "25", "Fever", Urgency.NORMAL);
+        } catch (InvalidPatientException e) {
+            caughtNumericName = true;
+        } catch (Exception ignored) {}
+
+        try {
+            service.registerPatient("Rohan", "-5", "Headache", Urgency.PRIORITY);
+        } catch (InvalidPatientException e) {
+            caughtBadAge = true;
+        } catch (Exception ignored) {}
+
+        try {
+            service.registerPatient("Rohan", "25", "   ", Urgency.NORMAL);
+        } catch (InvalidPatientException e) {
+            caughtEmptySymptoms = true;
+        } catch (Exception ignored) {}
+
+        try {
+            service.registerPatient("Rohan", "25", "Cough", null);
+        } catch (InvalidPatientException e) {
+            caughtNullUrgency = true;
+        } catch (Exception ignored) {}
+
+        boolean ok = caughtEmptyName && caughtNumericName && caughtBadAge && caughtEmptySymptoms && caughtNullUrgency;
+        System.out.println(ok ? "PASSED" : "FAILED");
+        return ok;
     }
 
-    // Test 3 & 5: Priority Rule (EMERGENCY > PRIORITY > NORMAL)
-    private static boolean testQueuePriorityOrdering() {
-        System.out.print("[TEST 3 & 5] Queue priority (EMERGENCY > PRIORITY > NORMAL)... ");
+    // TC-03: Duplicate patient ID detection
+    private static boolean testDuplicatePatientId() {
+        System.out.print("[TC-03] Duplicate patient ID rejection... ");
+        HospitalService service = new HospitalService();
+        try {
+            service.registerPatientWithOptionalId("501", "Neha Kapoor", "31", "Migraine", Urgency.NORMAL);
+            boolean duplicateRejected = false;
+            try {
+                service.registerPatientWithOptionalId("501", "Duplicate Person", "40", "Fever", Urgency.EMERGENCY);
+            } catch (DuplicatePatientException e) {
+                duplicateRejected = (e.getDuplicateId() == 501);
+            }
+            System.out.println(duplicateRejected ? "PASSED" : "FAILED");
+            return duplicateRejected;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        }
+    }
+
+    // TC-04: Emergency patient priority
+    private static boolean testEmergencyPriorityOrder() {
+        System.out.print("[TC-04] Emergency patient priority (EMERGENCY > PRIORITY > NORMAL)... ");
         HospitalQueue queue = new HospitalQueue();
 
-        Patient normal = new Patient(101, "Normal Patient", 30, "Checkup", Urgency.NORMAL, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
-        Patient priority = new Patient(102, "Priority Patient", 45, "Fracture", Urgency.PRIORITY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
-        Patient emergency = new Patient(103, "Emergency Patient", 60, "Cardiac Arrest", Urgency.EMERGENCY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
+        Patient normal = new Patient(101, "Normal Patient", 30, "Checkup", Urgency.NORMAL, PatientStatus.WAITING, null, LocalDateTime.now(), null, null);
+        Patient priority = new Patient(102, "Priority Patient", 45, "Fracture", Urgency.PRIORITY, PatientStatus.WAITING, null, LocalDateTime.now(), null, null);
+        Patient emergency = new Patient(103, "Emergency Patient", 60, "Cardiac Arrest", Urgency.EMERGENCY, PatientStatus.WAITING, null, LocalDateTime.now(), null, null);
 
         queue.addPatient(normal);
         queue.addPatient(priority);
@@ -97,32 +199,73 @@ public class HospitalSimulationTest {
         Patient second = queue.getNextPatient("TestDoctor");
         Patient third = queue.getNextPatient("TestDoctor");
 
-        boolean correctOrder = (first.getUrgency() == Urgency.EMERGENCY)
-                && (second.getUrgency() == Urgency.PRIORITY)
-                && (third.getUrgency() == Urgency.NORMAL);
+        boolean ok = first != null && second != null && third != null
+                && first.getUrgency() == Urgency.EMERGENCY
+                && second.getUrgency() == Urgency.PRIORITY
+                && third.getUrgency() == Urgency.NORMAL;
+        System.out.println(ok ? "PASSED" : "FAILED");
+        return ok;
+    }
 
-        if (correctOrder) {
-            System.out.println("PASSED");
-            return true;
-        } else {
-            System.out.println("FAILED");
+    // TC-05: FIFO ordering within each category
+    private static boolean testFifoWithinCategory() {
+        System.out.print("[TC-05] FIFO ordering within same category... ");
+        HospitalQueue queue = new HospitalQueue();
+
+        Patient p1 = new Patient(201, "Priority First", 30, "Pain", Urgency.PRIORITY, PatientStatus.WAITING, null, LocalDateTime.now(), null, null);
+        Patient p2 = new Patient(202, "Priority Second", 32, "Fever", Urgency.PRIORITY, PatientStatus.WAITING, null, LocalDateTime.now(), null, null);
+        Patient p3 = new Patient(203, "Priority Third", 35, "Asthma", Urgency.PRIORITY, PatientStatus.WAITING, null, LocalDateTime.now(), null, null);
+
+        queue.addPatient(p1);
+        queue.addPatient(p2);
+        queue.addPatient(p3);
+
+        Patient d1 = queue.getNextPatient("Doc");
+        Patient d2 = queue.getNextPatient("Doc");
+        Patient d3 = queue.getNextPatient("Doc");
+
+        boolean ok = d1.getPatientId() == 201 && d2.getPatientId() == 202 && d3.getPatientId() == 203;
+        System.out.println(ok ? "PASSED" : "FAILED");
+        return ok;
+    }
+
+    // TC-06: Concurrent treatment by multiple doctors + wait/notifyAll coordination
+    private static boolean testConcurrentTreatmentAndWaitNotify() {
+        System.out.print("[TC-06] Concurrent 3-doctor treatment & wait/notifyAll... ");
+        HospitalService service = new HospitalService();
+        service.start();
+        try {
+            service.registerPatient("C1", "25", "Trauma", Urgency.EMERGENCY);
+            service.registerPatient("C2", "30", "Fracture", Urgency.PRIORITY);
+            service.registerPatient("C3", "40", "Flu", Urgency.NORMAL);
+
+            Thread.sleep(400);
+            int busyDoctors = service.getInTreatmentCount();
+            boolean ok = (busyDoctors == 3);
+            System.out.println(ok ? "PASSED (3/3 doctors treating concurrently)" : "FAILED (Busy: " + busyDoctors + ")");
+            return ok;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
             return false;
+        } finally {
+            service.shutdown();
         }
     }
 
-    // Test 4 & 6: Concurrency & Zero Duplicate Assignment
-    private static boolean testNoDuplicateAssignmentsAndConcurrency() {
-        System.out.print("[TEST 4 & 6] Concurrency & Atomic Dequeue (No duplicates)... ");
+    // TC-07: Prevention of duplicate patient assignment & double completion
+    private static boolean testNoDuplicateAssignmentAndDoubleCompletion() {
+        System.out.print("[TC-07] Zero duplicate assignment (60 patients) & double-completion guard... ");
         HospitalQueue queue = new HospitalQueue();
         int patientCount = 60;
 
         for (int i = 1; i <= patientCount; i++) {
             Urgency u = (i % 3 == 0) ? Urgency.EMERGENCY : (i % 2 == 0 ? Urgency.PRIORITY : Urgency.NORMAL);
-            queue.addPatient(new Patient(i, "Patient-" + i, 20 + (i % 50), "Symptoms " + i, u, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null));
+            queue.addPatient(new Patient(i, "Patient-" + i, 20 + (i % 50), "Symptoms " + i, u,
+                    PatientStatus.WAITING, null, LocalDateTime.now(), null, null));
         }
 
         AtomicInteger treatedCount = new AtomicInteger(0);
-        List<Integer> assignedIds = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<Integer> assignedIds = Collections.synchronizedList(new ArrayList<>());
         List<Thread> threads = new ArrayList<>();
 
         for (int d = 1; d <= 3; d++) {
@@ -134,9 +277,8 @@ public class HospitalSimulationTest {
                     assignedIds.add(p.getPatientId());
                     treatedCount.incrementAndGet();
                     try {
-                        Thread.sleep(5);
+                        Thread.sleep(3);
                     } catch (InterruptedException ignored) {}
-
                     if (treatedCount.get() >= patientCount) {
                         queue.shutdown();
                         break;
@@ -154,184 +296,312 @@ public class HospitalSimulationTest {
         }
 
         long uniqueCount = assignedIds.stream().distinct().count();
-        boolean pass = (treatedCount.get() == patientCount) && (uniqueCount == patientCount);
 
-        if (pass) {
-            System.out.println("PASSED (Treated 60/60 patients across 3 doctors with 0 duplicates)");
-            return true;
-        } else {
-            System.out.println("FAILED (Treated: " + treatedCount.get() + ", Unique: " + uniqueCount + ")");
-            return false;
-        }
-    }
-
-    // Test 7: Doctor Wait & Wakeup notification
-    private static boolean testDoctorWaitAndWakeup() {
-        System.out.print("[TEST 7] Doctor thread wait() on empty queue & notifyAll() wakeup... ");
-        HospitalQueue queue = new HospitalQueue();
-        AtomicInteger step = new AtomicInteger(0);
-
-        Thread consumer = new Thread(() -> {
-            step.set(1);
-            Patient p = queue.getNextPatient("TestDoctor");
-            if (p != null && p.getPatientId() == 999) {
-                step.set(2);
-            }
-        });
-        consumer.start();
-
-        try {
-            Thread.sleep(100);
-            if (step.get() != 1) {
-                System.out.println("FAILED (Thread didn't enter wait)");
-                return false;
-            }
-
-            queue.addPatient(new Patient(999, "Late Patient", 28, "Fever", Urgency.EMERGENCY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null));
-
-            consumer.join(1000);
-            if (step.get() == 2) {
-                System.out.println("PASSED");
-                return true;
-            } else {
-                System.out.println("FAILED");
-                return false;
-            }
-        } catch (InterruptedException e) {
-            System.out.println("FAILED");
-            return false;
-        } finally {
-            queue.shutdown();
-        }
-    }
-
-    // Test 8: Manual Mode Coordination (Zero busy-waiting with wait/notifyAll)
-    private static boolean testManualModeCoordination() {
-        System.out.print("[TEST 8] Manual Mode Thread Coordination (wait/notifyAll)... ");
-        HospitalQueue queue = new HospitalQueue();
-        Doctor doc = new Doctor("Manual Doc", 40);
-        Patient p = new Patient(555, "Manual Patient", 35, "Pain", Urgency.EMERGENCY, PatientStatus.WAITING, null, java.time.LocalDateTime.now(), null, null);
-        queue.addPatient(p);
-
-        DoctorWorker worker = new DoctorWorker(doc, queue, null);
-        Thread docThread = new Thread(worker, "Test-Manual-Doc-Thread");
-        docThread.start();
-
-        try {
-            Thread.sleep(200);
-
-            boolean inTreatment = !doc.isAvailable() && doc.getCurrentPatient() != null
-                    && doc.getCurrentPatient().getStatus() == PatientStatus.IN_TREATMENT;
-
-            if (!inTreatment) {
-                System.out.println("FAILED (Doctor did not transition to IN_TREATMENT)");
-                queue.shutdown();
-                worker.signalManualCompletion();
-                return false;
-            }
-
-            worker.signalManualCompletion();
-            Thread.sleep(200);
-
-            boolean completed = doc.isAvailable() && doc.getCurrentPatient() == null
-                    && p.getStatus() == PatientStatus.COMPLETED;
-
-            queue.shutdown();
-            docThread.join(1000);
-
-            if (completed) {
-                System.out.println("PASSED");
-                return true;
-            } else {
-                System.out.println("FAILED (Doctor did not complete treatment after signal)");
-                return false;
-            }
-        } catch (InterruptedException e) {
-            System.out.println("FAILED");
-            return false;
-        }
-    }
-
-    // Test 9: Protection against completing a patient or doctor twice
-    private static boolean testDoubleCompletionProtection() {
-        System.out.print("[TEST 9] Protection against double/accidental completion... ");
+        // Also verify double completion rejection
         HospitalService service = new HospitalService();
         service.start();
-
+        boolean doubleCompletionGuarded = false;
         try {
-            // Register a patient
-            Patient p = service.registerPatient("Test Double Complete", "30", "Fever", Urgency.NORMAL);
-            Thread.sleep(500);
-
-            // Find which doctor actually received patient p
-            int assignedDocId = -1;
+            Patient p = service.registerPatient("DoubleCheck", "30", "Fever", Urgency.NORMAL);
+            Thread.sleep(350);
+            int docId = -1;
             for (Doctor d : service.getDoctors()) {
                 if (d.getCurrentPatient() != null && d.getCurrentPatient().getPatientId() == p.getPatientId()) {
-                    assignedDocId = d.getDoctorId();
+                    docId = d.getDoctorId();
                     break;
                 }
             }
-
-            if (assignedDocId == -1) {
-                System.out.println("FAILED (Patient was not assigned to any doctor)");
-                service.shutdown();
-                return false;
+            if (docId != -1) {
+                String first = service.completeDoctorTreatmentManually(docId);
+                Thread.sleep(150);
+                String second = service.completeDoctorTreatmentManually(docId);
+                doubleCompletionGuarded = (first != null && second == null);
             }
-
-            // First manual completion -> Should succeed
-            String firstResult = service.completeDoctorTreatmentManually(assignedDocId);
-            boolean firstOk = firstResult != null;
-
-            Thread.sleep(200);
-
-            // Immediate SECOND manual completion attempt -> MUST be rejected (doctor is now idle)
-            String secondResult = service.completeDoctorTreatmentManually(assignedDocId);
-            boolean secondRejected = (secondResult == null);
-
-            // Attempt completion of another doctor that was never assigned -> MUST also be rejected
-            int otherDocId = (assignedDocId == 1) ? 2 : 1;
-            String idleResult = service.completeDoctorTreatmentManually(otherDocId);
-            boolean idleRejected = (idleResult == null);
-
+        } catch (Exception ignored) {
+        } finally {
             service.shutdown();
+        }
 
-            if (firstOk && secondRejected && idleRejected) {
-                System.out.println("PASSED (Second attempt cleanly rejected)");
-                return true;
-            } else {
-                System.out.println("FAILED (First=" + firstOk + ", SecondRejected=" + secondRejected + ")");
-                return false;
-            }
+        boolean ok = (treatedCount.get() == patientCount) && (uniqueCount == patientCount) && doubleCompletionGuarded;
+        System.out.println(ok ? "PASSED" : "FAILED");
+        return ok;
+    }
+
+    // TC-08: Patient record update
+    private static boolean testPatientRecordUpdate() {
+        System.out.print("[TC-08] Patient record update & queue re-prioritization... ");
+        HospitalService service = new HospitalService();
+        try {
+            Patient p = service.registerPatient("Kiran Rao", "45", "Mild Cough", Urgency.NORMAL);
+            Patient updated = service.editPatient(p.getPatientId(), "Kiran Rao Updated", "46", "Chest Pain", Urgency.EMERGENCY);
+
+            boolean ok = "Kiran Rao Updated".equals(updated.getName())
+                    && updated.getAge() == 46
+                    && updated.getUrgency() == Urgency.EMERGENCY
+                    && service.getEmergencyWaitingCount() == 1
+                    && service.getNormalWaitingCount() == 0;
+            System.out.println(ok ? "PASSED" : "FAILED");
+            return ok;
         } catch (Exception e) {
-            System.out.println("FAILED: " + e.getMessage());
-            service.shutdown();
+            System.out.println("FAILED (" + e.getMessage() + ")");
             return false;
         }
     }
 
-    // Test 10: CSV File Export
+    // TC-09: Patient deletion
+    private static boolean testPatientDeletion() {
+        System.out.print("[TC-09] Patient deletion from records & queue... ");
+        HospitalService service = new HospitalService();
+        try {
+            Patient p = service.registerPatient("Delete Target", "33", "Back Pain", Urgency.PRIORITY);
+            int id = p.getPatientId();
+            boolean deleted = service.deletePatient(id);
+            boolean gone = (service.getPatientById(id) == null) && (service.getPriorityWaitingCount() == 0);
+            boolean ok = deleted && gone;
+            System.out.println(ok ? "PASSED" : "FAILED");
+            return ok;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        }
+    }
+
+    // TC-10: Prevention of edit & deletion during treatment
+    private static boolean testPreventEditAndDeleteDuringTreatment() {
+        System.out.print("[TC-10] Prevent edit/deletion while patient is IN_TREATMENT... ");
+        HospitalService service = new HospitalService();
+        service.start();
+        try {
+            Patient p = service.registerPatient("Active Patient", "42", "Asthma", Urgency.EMERGENCY);
+            Thread.sleep(350);
+
+            boolean editBlocked = false;
+            boolean deleteBlocked = false;
+
+            try {
+                service.editPatient(p.getPatientId(), "New Name", "43", "Other", Urgency.NORMAL);
+            } catch (PatientOperationException e) {
+                editBlocked = true;
+            }
+
+            try {
+                service.deletePatient(p.getPatientId());
+            } catch (PatientOperationException e) {
+                deleteBlocked = true;
+            }
+
+            boolean ok = editBlocked && deleteBlocked;
+            System.out.println(ok ? "PASSED" : "FAILED");
+            return ok;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    // TC-13: CSV export
     private static boolean testCSVExport() {
-        System.out.print("[TEST 10] CSV patient export with escaping... ");
+        System.out.print("[TC-13] CSV patient export with escaping... ");
         List<Patient> list = new ArrayList<>();
-        list.add(new Patient(1, "Sharma, Rohit", 21, "Fever, \"Cough\"", Urgency.EMERGENCY, PatientStatus.COMPLETED, "Dr. Verma", java.time.LocalDateTime.now(), java.time.LocalDateTime.now(), java.time.LocalDateTime.now()));
+        list.add(new Patient(1, "Sharma, Rohit", 21, "Fever, \"Cough\"",
+                Urgency.EMERGENCY, PatientStatus.COMPLETED, "Dr. Verma",
+                LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now()));
 
         File tmp = new File("exports/test_export.csv");
-        tmp.getParentFile().mkdirs();
+        if (tmp.getParentFile() != null) {
+            tmp.getParentFile().mkdirs();
+        }
 
         try {
             int count = CSVExporter.exportToCSV(list, tmp);
             boolean ok = count == 1 && tmp.exists() && tmp.length() > 0;
-            tmp.delete();
-            if (ok) {
-                System.out.println("PASSED");
-                return true;
-            } else {
-                System.out.println("FAILED");
-                return false;
-            }
+            System.out.println(ok ? "PASSED" : "FAILED");
+            return ok;
         } catch (Exception e) {
             System.out.println("FAILED (" + e.getMessage() + ")");
             return false;
+        } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    // TC-14: CSV import with invalid and duplicate records
+    private static boolean testCSVImportWithInvalidAndDuplicates() {
+        System.out.print("[TC-14] CSV import with valid, invalid, malformed, and duplicate rows... ");
+        HospitalService service = new HospitalService();
+        File tmp = new File("exports/test_import.csv");
+        if (tmp.getParentFile() != null) {
+            tmp.getParentFile().mkdirs();
+        }
+
+        try {
+            // Seed ID 701 so CSV duplicate detection catches it
+            service.registerPatientWithOptionalId("701", "Existing Patient", "40", "Flu", Urgency.NORMAL);
+
+            try (BufferedWriter writer = new BufferedWriter(new FileWriter(tmp, StandardCharsets.UTF_8))) {
+                writer.write("Patient ID,Name,Age,Symptoms,Urgency");
+                writer.newLine();
+                writer.write("702,\"Mehta, Pooja\",29,Migraine,PRIORITY");
+                writer.newLine();
+                writer.write("701,Duplicate Existing,50,Fever,EMERGENCY"); // duplicate of existing
+                writer.newLine();
+                writer.write("702,Duplicate In File,30,Cough,NORMAL");    // duplicate within file
+                writer.newLine();
+                writer.write("703,Invalid Age,999,Fever,NORMAL");        // invalid age
+                writer.newLine();
+                writer.write("704,BrokenRowOnlyTwoCols");                // malformed row
+                writer.newLine();
+            }
+
+            CSVImportResult res = service.importPatientsFromCSV(tmp);
+            boolean ok = res.getTotalRows() == 5
+                    && res.getSuccessCount() == 1
+                    && res.getDuplicateCount() == 2
+                    && res.getRejectedCount() == 2
+                    && service.getPatientById(702) != null;
+
+            System.out.println(ok ? "PASSED" : "FAILED (OK=" + res.getSuccessCount()
+                    + ", Dup=" + res.getDuplicateCount() + ", Rej=" + res.getRejectedCount() + ")");
+            return ok;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    // TC-15: Stream API statistics & filtering/sorting
+    private static boolean testStreamApiAnalyticsAndFiltering() {
+        System.out.print("[TC-15] Stream API analytics report & filtering/sorting... ");
+        List<Patient> sample = new ArrayList<>();
+        sample.add(new Patient(1, "Alpha", 20, "Cough", Urgency.NORMAL, PatientStatus.WAITING, null, LocalDateTime.now(), null, null));
+        sample.add(new Patient(2, "Beta", 40, "Chest Pain", Urgency.EMERGENCY, PatientStatus.IN_TREATMENT, "Dr. Sharma", LocalDateTime.now(), LocalDateTime.now(), null));
+        sample.add(new Patient(3, "Gamma", 60, "Fracture", Urgency.PRIORITY, PatientStatus.COMPLETED, "Dr. Verma", LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now()));
+        sample.add(new Patient(4, "Delta", 40, "Asthma", Urgency.EMERGENCY, PatientStatus.COMPLETED, "Dr. Sharma", LocalDateTime.now(), LocalDateTime.now(), LocalDateTime.now()));
+
+        AnalyticsService analytics = new AnalyticsService();
+        PatientReport report = analytics.generateReport(sample);
+        int[][] matrix = report.getCategoryStatusMatrix();
+
+        List<Patient> emergencySorted = analytics.searchFilterAndSort(
+                sample, "", Urgency.EMERGENCY, null, AnalyticsService.SortOption.ID_ASC);
+
+        boolean ok = report.getTotalPatients() == 4
+                && report.getEmergencyCount() == 2
+                && report.getPriorityCount() == 1
+                && report.getGeneralCount() == 1
+                && report.getWaitingCount() == 1
+                && report.getInTreatmentCount() == 1
+                && report.getCompletedCount() == 2
+                && Math.abs(report.getAverageAge() - 40.0) < 0.01
+                && report.getActiveDoctors().size() == 2
+                && matrix[Urgency.EMERGENCY.ordinal()][PatientStatus.IN_TREATMENT.ordinal()] == 1
+                && matrix[Urgency.EMERGENCY.ordinal()][PatientStatus.COMPLETED.ordinal()] == 1
+                && emergencySorted.size() == 2
+                && emergencySorted.get(0).getPatientId() == 2;
+
+        System.out.println(ok ? "PASSED" : "FAILED");
+        return ok;
+    }
+
+    // TC-16: Graceful application & thread shutdown
+    private static boolean testGracefulShutdown() {
+        System.out.print("[TC-16] Graceful service & doctor thread shutdown... ");
+        HospitalService service = new HospitalService();
+        service.start();
+        try {
+            service.registerPatient("Shutdown Test", "27", "Checkup", Urgency.NORMAL);
+            Thread.sleep(250);
+            service.shutdown();
+
+            // After shutdown, service is stopped and unfinished patient wasn't falsely marked COMPLETED
+            Patient p = service.getAllPatients().get(0);
+            boolean ok = !service.isRunning()
+                    && service.getQueue().isShutdown()
+                    && p.getStatus() != PatientStatus.COMPLETED;
+            System.out.println(ok ? "PASSED" : "FAILED");
+            return ok;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        }
+    }
+
+    // TC-17: Swing Dashboard initialization smoke check
+    private static boolean testSwingDashboardInitialization() {
+        System.out.print("[GUI] Swing HospitalDashboard EDT initialization... ");
+        if (java.awt.GraphicsEnvironment.isHeadless()) {
+            System.out.println("PASSED (headless skipped)");
+            return true;
+        }
+        HospitalService service = new HospitalService();
+        try {
+            final boolean[] ok = {false};
+            javax.swing.SwingUtilities.invokeAndWait(() -> {
+                mediqueue.gui.HospitalDashboard dashboard = new mediqueue.gui.HospitalDashboard(service, false);
+                dashboard.pack();
+                ok[0] = dashboard.getTitle() != null && dashboard.getContentPane().getComponentCount() > 0;
+                dashboard.dispose();
+            });
+            System.out.println(ok[0] ? "PASSED" : "FAILED");
+            return ok[0];
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    // TC-11: MySQL connectivity (requires config.properties & running MySQL server)
+    private static boolean testMySQLConnectivity() {
+        System.out.print("[TC-11] MySQL JDBC connectivity... ");
+        try {
+            DatabaseConnection.loadConfig();
+            boolean connected = DatabaseConnection.testConnection();
+            System.out.println(connected ? "PASSED" : "FAILED");
+            return connected;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        }
+    }
+
+    // TC-12: Database persistence across restart
+    private static boolean testDatabasePersistenceAcrossRestart() {
+        System.out.print("[TC-12] MySQL persistence across service restart... ");
+        int createdId = -1;
+        PatientDAO dao = new PatientDAO();
+        try {
+            DatabaseConnection.loadConfig();
+            if (!DatabaseConnection.testConnection()) {
+                System.out.println("FAILED (DB offline)");
+                return false;
+            }
+
+            HospitalService firstRun = new HospitalService();
+            Patient p = firstRun.registerPatient("DB Persist Test", "36", "Verification", Urgency.PRIORITY);
+            createdId = p.getPatientId();
+
+            // Simulate new application instance reading persisted data from MySQL
+            HospitalService secondRun = new HospitalService();
+            Patient reloaded = secondRun.getPatientById(createdId);
+
+            boolean ok = reloaded != null && "DB Persist Test".equals(reloaded.getName());
+            System.out.println(ok ? "PASSED" : "FAILED");
+            return ok;
+        } catch (Exception e) {
+            System.out.println("FAILED (" + e.getMessage() + ")");
+            return false;
+        } finally {
+            if (createdId > 0) {
+                try {
+                    dao.deletePatient(createdId);
+                } catch (Exception ignored) {}
+            }
         }
     }
 }

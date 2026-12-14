@@ -2,32 +2,44 @@ package mediqueue.service;
 
 import mediqueue.database.DatabaseConnection;
 import mediqueue.database.PatientDAO;
+import mediqueue.exception.DuplicatePatientException;
 import mediqueue.exception.InvalidPatientException;
+import mediqueue.exception.PatientOperationException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
+import mediqueue.model.PatientReport;
 import mediqueue.model.PatientStatus;
 import mediqueue.model.Urgency;
 import mediqueue.queue.HospitalQueue;
 import mediqueue.threads.DoctorWorker;
+import mediqueue.util.CSVImportResult;
+import mediqueue.util.CSVImporter;
 
+import java.io.File;
+import java.io.IOException;
 import java.sql.SQLException;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * HospitalService — Central controller connecting Queue, Database, Multithreading and UI.
+ * HospitalService — Central controller connecting Queue, Database, Multithreading, Analytics, and UI.
  *
  * Demonstrates:
  *   - Service layer architecture
- *   - Thread lifecycle & coordination
- *   - Clean decoupled activity logging buffer
- *   - Manual treatment completion workflow (operator-driven with zero busy-waiting)
- *   - Dual database / in-memory fallback
+ *   - Thread lifecycle & coordination (start, join, interrupt)
+ *   - Collections: HashMap for O(1) patient ID lookup, HashSet for duplicate detection, ArrayList for records
+ *   - Safe synchronized access between UI/CLI operations, DAO persistence, and Doctor threads
  */
 public class HospitalService implements DoctorWorker.DoctorUpdateListener {
 
@@ -35,13 +47,20 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
 
     private final HospitalQueue queue;
     private final PatientDAO patientDAO;
+    private final AnalyticsService analyticsService;
     private final List<Doctor> doctors;
     private final List<DoctorWorker> doctorWorkers;
     private final List<Thread> doctorThreads;
     private final List<ServiceUpdateListener> updateListeners;
+
     private final List<Patient> inMemoryPatients;
+    private final Map<Integer, Patient> patientMap;
+    private final Set<Integer> patientIdSet;
+    private final Object dataLock = new Object();
+
     private final AtomicInteger inMemoryIdCounter;
     private final List<String> activityLogs;
+    private final AtomicBoolean running = new AtomicBoolean(false);
 
     // Mutex lock to ensure manual completion is strictly atomic and cannot complete twice
     private final Object completionLock = new Object();
@@ -55,15 +74,17 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
     public HospitalService() {
         this.queue = new HospitalQueue();
         this.patientDAO = new PatientDAO();
+        this.analyticsService = new AnalyticsService();
         this.doctors = new ArrayList<>();
         this.doctorWorkers = new ArrayList<>();
         this.doctorThreads = new ArrayList<>();
-        this.updateListeners = new ArrayList<>();
+        this.updateListeners = new CopyOnWriteArrayList<>();
         this.inMemoryPatients = Collections.synchronizedList(new ArrayList<>());
+        this.patientMap = new HashMap<>();
+        this.patientIdSet = new HashSet<>();
         this.inMemoryIdCounter = new AtomicInteger(100);
         this.activityLogs = Collections.synchronizedList(new ArrayList<>());
 
-        // Route queue events to the centralized log buffer
         this.queue.setLogListener(this::log);
 
         initializeDoctors();
@@ -89,16 +110,15 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
 
     /**
      * Centralized thread-safe activity logging.
-     * Stores log entries in an in-memory buffer without polluting System.out asynchronously.
      */
     public void log(String message) {
         String timestamp = LocalTime.now().format(TIME_FORMAT);
         String formatted = "[" + timestamp + "] " + message;
-        activityLogs.add(formatted);
-
-        // Cap buffer to last 200 messages to manage memory
-        if (activityLogs.size() > 200) {
-            activityLogs.remove(0);
+        synchronized (activityLogs) {
+            activityLogs.add(formatted);
+            if (activityLogs.size() > 200) {
+                activityLogs.remove(0);
+            }
         }
 
         for (ServiceUpdateListener listener : updateListeners) {
@@ -121,11 +141,14 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
     }
 
     public void start() {
+        if (!running.compareAndSet(false, true)) {
+            return;
+        }
+
         if (DatabaseConnection.isConfigured()) {
             recoverPreviousSession();
         }
 
-        // Initialize and start the 3 doctor worker threads
         doctorWorkers.clear();
         doctorThreads.clear();
         for (Doctor doctor : doctors) {
@@ -146,10 +169,18 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
                 log("[RECOVERY] Reset " + resetCount + " unfinished patient(s) to WAITING status.");
             }
 
+            List<Patient> allPatients = patientDAO.getAllPatients();
+            syncIndexWithList(allPatients);
+
             List<Patient> waitingPatients = patientDAO.getPatientsByStatus(PatientStatus.WAITING);
-            waitingPatients.sort(Comparator.comparing(Patient::getRegisteredAt));
+            waitingPatients.sort(Comparator.comparing(Patient::getRegisteredAt)
+                    .thenComparingInt(Patient::getPatientId));
 
             for (Patient p : waitingPatients) {
+                synchronized (dataLock) {
+                    patientMap.put(p.getPatientId(), p);
+                    patientIdSet.add(p.getPatientId());
+                }
                 queue.addPatient(p);
             }
             if (!waitingPatients.isEmpty()) {
@@ -160,21 +191,100 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         }
     }
 
+    private void syncIndexWithList(List<Patient> patients) {
+        synchronized (dataLock) {
+            int maxId = inMemoryIdCounter.get();
+            for (Patient p : patients) {
+                patientMap.put(p.getPatientId(), p);
+                patientIdSet.add(p.getPatientId());
+                if (p.getPatientId() > maxId) {
+                    maxId = p.getPatientId();
+                }
+            }
+            inMemoryIdCounter.set(maxId);
+        }
+    }
+
     /**
-     * Validates and registers a new patient.
-     * Enqueues into priority queue and triggers doctor assignment.
+     * Validates and registers a new patient with an auto-generated ID.
      */
     public Patient registerPatient(String name, String ageText, String symptoms, Urgency urgency)
             throws InvalidPatientException, SQLException {
+        try {
+            return registerPatientWithOptionalId(null, name, ageText, symptoms, urgency);
+        } catch (DuplicatePatientException e) {
+            throw new InvalidPatientException(e.getMessage());
+        }
+    }
 
+    /**
+     * Validates and registers a new patient, supporting an optional explicit Patient ID.
+     * Throws DuplicatePatientException if the explicit ID already exists.
+     */
+    public Patient registerPatientWithOptionalId(String idText, String name, String ageText,
+                                                 String symptoms, Urgency urgency)
+            throws InvalidPatientException, DuplicatePatientException, SQLException {
+
+        Integer requestedId = parseOptionalId(idText);
+        int age = validatePatientInputs(name, ageText, symptoms, urgency);
+
+        if (requestedId != null) {
+            checkDuplicateId(requestedId);
+        }
+
+        Patient patient = new Patient(name.trim(), age, symptoms.trim(), urgency);
+        if (requestedId != null) {
+            patient.setPatientId(requestedId);
+        }
+
+        persistNewPatient(patient);
+
+        log("[REGISTRATION] Patient registered: " + patient.getName()
+                + " [ID: #" + patient.getPatientId() + ", Urgency: " + urgency + "]");
+
+        queue.addPatient(patient);
+        notifyDataChanged();
+        return patient;
+    }
+
+    private Integer parseOptionalId(String idText) throws InvalidPatientException {
+        if (idText == null || idText.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            int id = Integer.parseInt(idText.trim());
+            if (id <= 0) {
+                throw new InvalidPatientException("Patient ID must be a positive integer.");
+            }
+            return Integer.valueOf(id);
+        } catch (NumberFormatException e) {
+            throw new InvalidPatientException("Patient ID must be a valid integer number.");
+        }
+    }
+
+    private int validatePatientInputs(String name, String ageText, String symptoms, Urgency urgency)
+            throws InvalidPatientException {
         if (name == null || name.trim().isEmpty()) {
             throw new InvalidPatientException("Patient name cannot be empty.");
+        }
+        String trimmedName = name.trim();
+        if (trimmedName.length() > 100) {
+            throw new InvalidPatientException("Patient name cannot exceed 100 characters.");
+        }
+        if (!trimmedName.matches(".*[a-zA-Z].*")) {
+            throw new InvalidPatientException("Patient name must contain alphabetic characters.");
         }
         if (symptoms == null || symptoms.trim().isEmpty()) {
             throw new InvalidPatientException("Symptoms description cannot be empty.");
         }
+        if (symptoms.trim().length() > 500) {
+            throw new InvalidPatientException("Symptoms description cannot exceed 500 characters.");
+        }
         if (urgency == null) {
             throw new InvalidPatientException("Please select an urgency category.");
+        }
+        if (ageText == null || ageText.trim().isEmpty()) {
+            throw new InvalidPatientException("Age cannot be empty.");
         }
 
         int age;
@@ -186,42 +296,267 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         } catch (NumberFormatException e) {
             throw new InvalidPatientException("Age must be a valid integer number.");
         }
+        return age;
+    }
 
-        Patient patient = new Patient(name.trim(), age, symptoms.trim(), urgency);
+    private void checkDuplicateId(int patientId) throws DuplicatePatientException, SQLException {
+        synchronized (dataLock) {
+            if (patientIdSet.contains(patientId) || patientMap.containsKey(patientId)) {
+                throw new DuplicatePatientException(patientId,
+                        "Duplicate Patient ID #" + patientId + ": a patient with this ID already exists.");
+            }
+        }
+        if (DatabaseConnection.isConfigured() && patientDAO.existsById(patientId)) {
+            throw new DuplicatePatientException(patientId,
+                    "Duplicate Patient ID #" + patientId + ": already exists in database.");
+        }
+    }
 
-        // Database persistence with in-memory fallback
+    private void persistNewPatient(Patient patient) {
         if (DatabaseConnection.isConfigured()) {
             try {
                 boolean inserted = patientDAO.insertPatient(patient);
                 if (!inserted) {
                     throw new SQLException("Failed to generate database record for patient.");
                 }
+                synchronized (dataLock) {
+                    patientMap.put(patient.getPatientId(), patient);
+                    patientIdSet.add(patient.getPatientId());
+                    if (patient.getPatientId() > inMemoryIdCounter.get()) {
+                        inMemoryIdCounter.set(patient.getPatientId());
+                    }
+                }
+                return;
             } catch (SQLException e) {
-                patient.setPatientId(inMemoryIdCounter.incrementAndGet());
-                inMemoryPatients.add(patient);
                 log("[DATABASE NOTICE] Saved in-memory due to DB error: " + e.getMessage());
             }
-        } else {
-            patient.setPatientId(inMemoryIdCounter.incrementAndGet());
-            inMemoryPatients.add(patient);
         }
 
-        log("[REGISTRATION] Patient registered: " + patient.getName()
-                + " [ID: #" + patient.getPatientId() + ", Urgency: " + urgency + "]");
+        if (patient.getPatientId() <= 0) {
+            int nextId;
+            synchronized (dataLock) {
+                do {
+                    nextId = inMemoryIdCounter.incrementAndGet();
+                } while (patientIdSet.contains(nextId));
+            }
+            patient.setPatientId(nextId);
+        }
+        synchronized (dataLock) {
+            inMemoryPatients.add(patient);
+            patientMap.put(patient.getPatientId(), patient);
+            patientIdSet.add(patient.getPatientId());
+        }
+    }
 
-        // Enqueue patient (Producer action)
-        queue.addPatient(patient);
+    /**
+     * Updates an existing patient's details.
+     * Prevents editing while the patient is currently undergoing treatment.
+     */
+    public Patient editPatient(int patientId, String newName, String ageText,
+                               String newSymptoms, Urgency newUrgency)
+            throws InvalidPatientException, SQLException {
 
-        notifyDataChanged();
-        return patient;
+        int age = validatePatientInputs(newName, ageText, newSymptoms, newUrgency);
+        String cleanName = newName.trim();
+        String cleanSymptoms = newSymptoms.trim();
+
+        synchronized (queue) {
+            Patient target = getPatientByIdInternal(patientId);
+            if (target == null) {
+                throw new PatientOperationException("Patient #" + patientId + " was not found.");
+            }
+            if (isPatientUnderTreatment(patientId, target)) {
+                throw new PatientOperationException(
+                        "Cannot edit Patient #" + patientId + " (" + target.getName()
+                        + ") while they are currently undergoing treatment.");
+            }
+
+            if (DatabaseConnection.isConfigured()) {
+                boolean updated = patientDAO.updatePatientDetails(patientId, cleanName, age, cleanSymptoms, newUrgency);
+                if (!updated) {
+                    throw new PatientOperationException(
+                            "Patient #" + patientId + " could not be updated (may be in treatment or removed).");
+                }
+            }
+
+            if (target.getStatus() == PatientStatus.WAITING) {
+                queue.updateWaitingPatient(patientId, cleanName, age, cleanSymptoms, newUrgency);
+            }
+
+            target.setName(cleanName);
+            target.setAge(age);
+            target.setSymptoms(cleanSymptoms);
+            target.setUrgency(newUrgency);
+
+            synchronized (dataLock) {
+                patientMap.put(patientId, target);
+            }
+
+            log("[UPDATE] Updated Patient #" + patientId + " (" + cleanName + ", " + newUrgency + ").");
+            notifyDataChanged();
+            return target;
+        }
+    }
+
+    /**
+     * Deletes an eligible patient record.
+     * Prevents deleting patients currently undergoing treatment.
+     */
+    public boolean deletePatient(int patientId) throws SQLException {
+        synchronized (queue) {
+            Patient target = getPatientByIdInternal(patientId);
+            if (target == null) {
+                throw new PatientOperationException("Patient #" + patientId + " was not found.");
+            }
+            if (isPatientUnderTreatment(patientId, target)) {
+                throw new PatientOperationException(
+                        "Cannot delete Patient #" + patientId + " (" + target.getName()
+                        + ") because they are currently undergoing treatment.");
+            }
+
+            if (DatabaseConnection.isConfigured()) {
+                boolean deleted = patientDAO.deletePatient(patientId);
+                if (!deleted) {
+                    throw new PatientOperationException(
+                            "Patient #" + patientId + " could not be deleted (may be in treatment or missing).");
+                }
+            }
+
+            if (target.getStatus() == PatientStatus.WAITING) {
+                queue.removePatientById(patientId);
+            }
+
+            synchronized (dataLock) {
+                inMemoryPatients.removeIf(p -> p.getPatientId() == patientId);
+                patientMap.remove(patientId);
+                patientIdSet.remove(patientId);
+            }
+
+            log("[DELETE] Deleted Patient #" + patientId + " (" + target.getName() + ").");
+            notifyDataChanged();
+            return true;
+        }
+    }
+
+    private boolean isPatientUnderTreatment(int patientId, Patient target) {
+        if (target.getStatus() == PatientStatus.IN_TREATMENT) {
+            return true;
+        }
+        for (Doctor d : doctors) {
+            Patient cp = d.getCurrentPatient();
+            if (cp != null && cp.getPatientId() == patientId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Fast O(1) lookup using HashMap, falling back to DB if not yet cached.
+     */
+    public Patient getPatientById(int patientId) {
+        synchronized (dataLock) {
+            if (patientMap.containsKey(patientId)) {
+                return patientMap.get(patientId);
+            }
+        }
+        if (DatabaseConnection.isConfigured()) {
+            try {
+                Patient fromDb = patientDAO.getPatientById(patientId);
+                if (fromDb != null) {
+                    synchronized (dataLock) {
+                        patientMap.put(patientId, fromDb);
+                        patientIdSet.add(patientId);
+                    }
+                    return fromDb;
+                }
+            } catch (SQLException e) {
+                log("[DATABASE ERROR] Failed lookup for Patient #" + patientId + ": " + e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private Patient getPatientByIdInternal(int patientId) throws SQLException {
+        synchronized (dataLock) {
+            Patient cached = patientMap.get(patientId);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        if (DatabaseConnection.isConfigured()) {
+            Patient fromDb = patientDAO.getPatientById(patientId);
+            if (fromDb != null) {
+                synchronized (dataLock) {
+                    patientMap.put(patientId, fromDb);
+                    patientIdSet.add(patientId);
+                }
+            }
+            return fromDb;
+        }
+        return null;
+    }
+
+    /**
+     * Imports validated patient records from a CSV file using CSVImporter.
+     */
+    public CSVImportResult importPatientsFromCSV(File file) throws IOException {
+        // Ensure HashSet includes latest database IDs before validating duplicates
+        getAllPatients();
+
+        Set<Integer> existingIdsSnapshot;
+        synchronized (dataLock) {
+            existingIdsSnapshot = new HashSet<>(patientIdSet);
+        }
+
+        CSVImportResult parsed = CSVImporter.parsePatientsFromCSV(file, existingIdsSnapshot);
+
+        List<Patient> actuallyInserted = new ArrayList<>();
+        List<String> allErrors = new ArrayList<>(parsed.getErrorMessages());
+        int dbDuplicates = 0;
+
+        for (Patient p : parsed.getImportedPatients()) {
+            if (p.getPatientId() > 0) {
+                boolean alreadyExists;
+                synchronized (dataLock) {
+                    alreadyExists = patientIdSet.contains(p.getPatientId());
+                }
+                if (alreadyExists) {
+                    dbDuplicates++;
+                    allErrors.add("Skipped duplicate ID #" + p.getPatientId() + " (" + p.getName() + ")");
+                    continue;
+                }
+            }
+
+            persistNewPatient(p);
+            actuallyInserted.add(p);
+
+            if (p.getStatus() == PatientStatus.WAITING) {
+                queue.addPatient(p);
+            }
+        }
+
+        CSVImportResult finalResult = new CSVImportResult(
+                parsed.getTotalRows(),
+                actuallyInserted.size(),
+                parsed.getRejectedCount(),
+                parsed.getDuplicateCount() + dbDuplicates,
+                actuallyInserted,
+                allErrors
+        );
+
+        log("[IMPORT] CSV import finished: " + finalResult.getSuccessCount() + " imported, "
+                + finalResult.getDuplicateCount() + " duplicate(s), "
+                + finalResult.getRejectedCount() + " rejected.");
+
+        if (!actuallyInserted.isEmpty()) {
+            notifyDataChanged();
+        }
+        return finalResult;
     }
 
     /**
      * Completes treatment for a specific doctor manually.
-     * Thread-safe and atomic: prevents completing a patient twice or completing an idle doctor.
-     *
-     * @param doctorId 1, 2, or 3
-     * @return summary string of the completed patient if successful, or null if doctor was idle / invalid
      */
     public String completeDoctorTreatmentManually(int doctorId) {
         synchronized (completionLock) {
@@ -241,19 +576,16 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
             }
 
             Patient patient = targetDoctor.getCurrentPatient();
-            // Verify doctor is actually busy and has an active patient in treatment
             if (patient == null || targetDoctor.isAvailable()
                     || patient.getStatus() == PatientStatus.COMPLETED) {
-                return null; // Doctor is not currently treating anyone, or patient is already completed
+                return null;
             }
 
             String patientSummary = "#" + patient.getPatientId() + " " + patient.getName();
             log("[MANUAL] Operator completed treatment for " + targetDoctor.getName()
                     + " treating Patient " + patientSummary);
 
-            // Signal worker thread to complete treatment and resume
             targetWorker.signalManualCompletion();
-
             return patientSummary;
         }
     }
@@ -263,7 +595,12 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         if (DatabaseConnection.isConfigured()) {
             try {
                 patientDAO.updateTreatmentStarted(patient.getPatientId(), doctor.getName(), patient.getTreatmentStartedAt());
-            } catch (SQLException ignored) {}
+            } catch (SQLException e) {
+                log("[DATABASE ERROR] Could not update treatment start for #" + patient.getPatientId() + ": " + e.getMessage());
+            }
+        }
+        synchronized (dataLock) {
+            patientMap.put(patient.getPatientId(), patient);
         }
         log("[DOCTOR] " + doctor.getName() + " started treating " + patient.getName()
                 + " (ID: #" + patient.getPatientId() + ", Urgency: " + patient.getUrgency() + ")");
@@ -276,7 +613,12 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         if (DatabaseConnection.isConfigured()) {
             try {
                 patientDAO.updateTreatmentCompleted(patient.getPatientId(), patient.getTreatmentCompletedAt());
-            } catch (SQLException ignored) {}
+            } catch (SQLException e) {
+                log("[DATABASE ERROR] Could not update treatment completion for #" + patient.getPatientId() + ": " + e.getMessage());
+            }
+        }
+        synchronized (dataLock) {
+            patientMap.put(patient.getPatientId(), patient);
         }
         log("[DOCTOR] " + doctor.getName() + " completed treatment for " + patient.getName()
                 + " (ID: #" + patient.getPatientId() + ")");
@@ -293,29 +635,36 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         if (DatabaseConnection.isConfigured()) {
             try {
                 List<Patient> dbList = patientDAO.getAllPatients();
-                if (!dbList.isEmpty()) {
-                    return dbList;
-                }
-            } catch (SQLException ignored) {}
+                syncIndexWithList(dbList);
+                return dbList;
+            } catch (SQLException e) {
+                log("[DATABASE ERROR] Failed to fetch patients from DB: " + e.getMessage());
+            }
         }
-        List<Patient> copy = new ArrayList<>(inMemoryPatients);
-        copy.sort((p1, p2) -> p2.getRegisteredAt().compareTo(p1.getRegisteredAt()));
-        return copy;
+        synchronized (inMemoryPatients) {
+            List<Patient> copy = new ArrayList<>(inMemoryPatients);
+            copy.sort((p1, p2) -> p2.getRegisteredAt().compareTo(p1.getRegisteredAt()));
+            return copy;
+        }
     }
 
     public List<Patient> searchPatients(String query) {
-        if (query == null || query.trim().isEmpty()) {
-            return getAllPatients();
-        }
-        String q = query.trim().toLowerCase();
-        List<Patient> all = getAllPatients();
-        List<Patient> filtered = new ArrayList<>();
-        for (Patient p : all) {
-            if (p.getName().toLowerCase().contains(q) || String.valueOf(p.getPatientId()).contains(q)) {
-                filtered.add(p);
-            }
-        }
-        return filtered;
+        return analyticsService.searchFilterAndSort(
+                getAllPatients(), query, null, null, AnalyticsService.SortOption.NEWEST_FIRST
+        );
+    }
+
+    public List<Patient> searchAndFilterPatients(String query,
+                                                 Urgency urgencyFilter,
+                                                 PatientStatus statusFilter,
+                                                 AnalyticsService.SortOption sortOption) {
+        return analyticsService.searchFilterAndSort(
+                getAllPatients(), query, urgencyFilter, statusFilter, sortOption
+        );
+    }
+
+    public PatientReport generateAnalyticsReport() {
+        return analyticsService.generateReport(getAllPatients());
     }
 
     public int getEmergencyWaitingCount() {
@@ -332,6 +681,18 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
 
     public List<Patient> getAllWaitingPatients() {
         return queue.getAllWaitingPatients();
+    }
+
+    public List<Patient> getEmergencyWaitingPatients() {
+        return queue.getEmergencyQueueList();
+    }
+
+    public List<Patient> getPriorityWaitingPatients() {
+        return queue.getPriorityQueueList();
+    }
+
+    public List<Patient> getNormalWaitingPatients() {
+        return queue.getNormalQueueList();
     }
 
     public int getInTreatmentCount() {
@@ -369,12 +730,20 @@ public class HospitalService implements DoctorWorker.DoctorUpdateListener {
         return queue;
     }
 
+    public boolean isRunning() {
+        return running.get();
+    }
+
     public void shutdown() {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+
         log("[SHUTDOWN] Shutting down hospital service...");
         queue.shutdown();
 
         for (DoctorWorker w : doctorWorkers) {
-            w.signalManualCompletion();
+            w.signalShutdown();
         }
 
         for (Thread t : doctorThreads) {

@@ -8,18 +8,17 @@ import mediqueue.queue.HospitalQueue;
 import java.time.LocalDateTime;
 
 /**
- * DoctorWorker — Runnable that simulates a doctor treating patients.
- * 
+ * DoctorWorker — Runnable that simulates a doctor treating patients concurrently.
+ *
  * Each DoctorWorker runs in its own Thread. Three instances are created
  * at application startup — one for each doctor.
- * 
+ *
  * Demonstrates:
  *   - Runnable interface
  *   - Thread lifecycle (running -> waiting -> running -> terminated)
  *   - Producer-Consumer model (Doctor is Consumer)
  *   - Inter-thread communication with wait() and notifyAll() for manual completion
- *   - Zero busy-waiting (thread is suspended on monitor lock until operator signals)
- *   - Thread-safe coordination without holding the shared queue lock
+ *   - Zero busy-waiting and clean shutdown without corrupting unfinished treatment
  */
 public class DoctorWorker implements Runnable {
 
@@ -58,7 +57,7 @@ public class DoctorWorker implements Runnable {
                 break; // Shutdown signaled or interrupted
             }
 
-            // Step 2: Assign patient & transition status to IN_TREATMENT
+            // Step 2: Assign patient & ensure IN_TREATMENT state
             doctor.setAvailable(false);
             doctor.setCurrentPatient(patient);
             patient.setStatus(PatientStatus.IN_TREATMENT);
@@ -69,8 +68,8 @@ public class DoctorWorker implements Runnable {
                 listener.onTreatmentStarted(doctor, patient);
             }
 
-            // Step 3: Keep patient under treatment until operator manually completes it
-            // Block cleanly using wait() on manualCompletionLock — zero busy-waiting
+            // Step 3: Hold treatment until operator triggers manual completion or shutdown occurs
+            boolean completedByOperator;
             synchronized (manualCompletionLock) {
                 manualReleaseSignal = false;
                 while (!manualReleaseSignal && !hospitalQueue.isShutdown()
@@ -82,6 +81,14 @@ public class DoctorWorker implements Runnable {
                         break;
                     }
                 }
+                completedByOperator = manualReleaseSignal;
+            }
+
+            if (!completedByOperator) {
+                // Application is shutting down before operator completed this patient
+                doctor.setCurrentPatient(null);
+                doctor.setAvailable(true);
+                break;
             }
 
             // Step 4: Complete treatment & transition status to COMPLETED
@@ -104,6 +111,15 @@ public class DoctorWorker implements Runnable {
     public void signalManualCompletion() {
         synchronized (manualCompletionLock) {
             manualReleaseSignal = true;
+            manualCompletionLock.notifyAll();
+        }
+    }
+
+    /**
+     * Wakes the doctor thread during graceful shutdown without marking an active patient completed.
+     */
+    public void signalShutdown() {
+        synchronized (manualCompletionLock) {
             manualCompletionLock.notifyAll();
         }
     }

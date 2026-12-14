@@ -10,11 +10,11 @@ import java.io.File;
 import java.io.IOException;
 
 /**
- * Main — Unified Application Entry Point for MediQueue V1.0.
+ * Main — Unified Application Entry Point for MediQueue.
  *
  * Supports both:
- *   1. Interactive Terminal CLI Mode (Default — No GUI needed, runs directly in terminal!)
- *   2. Swing GUI Mode (Pass "--gui" flag or launch via run-gui.bat)
+ *   1. Interactive Terminal CLI Mode (Default — via run.bat)
+ *   2. Java Swing GUI Mode (Pass "--gui" or "-g" — via run-gui.bat)
  */
 public class Main {
 
@@ -27,7 +27,6 @@ public class Main {
             }
         }
 
-        // Check for config.properties file; load if present
         boolean dbConnected = false;
         File configFile = new File("config.properties");
 
@@ -35,19 +34,17 @@ public class Main {
             try {
                 DatabaseConnection.loadConfig();
                 dbConnected = DatabaseConnection.testConnection();
-            } catch (IOException ignored) {}
+            } catch (IOException e) {
+                System.err.println("[DATABASE] Config error: " + e.getMessage());
+            }
         }
 
-        // Initialize Hospital Service
         HospitalService service = new HospitalService();
 
         // JVM Shutdown Hook for clean thread termination
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-            service.shutdown();
-        }, "Shutdown-Hook-Thread"));
+        Runtime.getRuntime().addShutdownHook(new Thread(service::shutdown, "Shutdown-Hook-Thread"));
 
         if (launchGUI) {
-            // Launch Java Swing GUI
             try {
                 UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
             } catch (Exception ignored) {}
@@ -59,7 +56,6 @@ public class Main {
                 service.start();
             });
         } else {
-            // Launch Interactive Terminal CLI (Default)
             HospitalCLI cli = new HospitalCLI(service, dbConnected);
             cli.start();
         }

@@ -1,35 +1,40 @@
 package mediqueue.cli;
 
+import mediqueue.exception.DuplicatePatientException;
 import mediqueue.exception.InvalidPatientException;
+import mediqueue.exception.PatientOperationException;
 import mediqueue.model.Doctor;
 import mediqueue.model.Patient;
+import mediqueue.model.PatientReport;
+import mediqueue.model.PatientStatus;
 import mediqueue.model.Urgency;
+import mediqueue.service.AnalyticsService;
 import mediqueue.service.HospitalService;
 import mediqueue.util.CSVExporter;
+import mediqueue.util.CSVImportResult;
 
 import java.io.File;
+import java.io.IOException;
 import java.sql.SQLException;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Scanner;
 
 /**
- * HospitalCLI — Professional Terminal Interface for MediQueue V1.0.
+ * HospitalCLI — Professional Terminal Interface for MediQueue.
  *
  * Highlights:
  *   - Direct startup into main menu without mode selection prompts
- *   - Clean ASCII formatting (no emojis or unsupported Unicode symbols)
- *   - Complete Patient Treatment (Option 8) with confirmation prompt
- *   - Atomic thread coordination with zero busy-waiting
- *   - Live queue, doctor, and patient tables
- *   - Background logging buffered safely to avoid console collisions
+ *   - Clean ASCII formatting compatible with Windows PowerShell and CMD
+ *   - Complete CRUD (Register, View, Search/Filter, Edit, Delete with in-treatment guard)
+ *   - Stream API Analytics Report & CSV Import / Export
+ *   - Manual Treatment Completion (Option 12) with confirmation prompt
  */
 public class HospitalCLI {
 
     private final HospitalService service;
     private final boolean dbConnected;
     private final Scanner scanner;
-    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     public HospitalCLI(HospitalService service, boolean dbConnected) {
         this.service = service;
@@ -39,8 +44,6 @@ public class HospitalCLI {
 
     public void start() {
         printBanner();
-
-        // Start background doctor threads immediately
         service.start();
 
         System.out.println("[INIT] Connected to MySQL: " + (dbConnected ? "YES (mediqueue_db)" : "NO (In-Memory Fallback)"));
@@ -50,7 +53,7 @@ public class HospitalCLI {
         boolean running = true;
         while (running) {
             printMenu();
-            System.out.print("Enter your choice (1-9): ");
+            System.out.print("Enter your choice (1-13): ");
             String input = scanner.nextLine().trim();
 
             switch (input) {
@@ -67,39 +70,54 @@ public class HospitalCLI {
                     displayAllPatients();
                     break;
                 case "5":
-                    handleSearch();
+                    handleSearchAndFilter();
                     break;
                 case "6":
-                    handleExportCSV();
+                    handleEditPatient();
                     break;
                 case "7":
-                    handleQueueSimulation();
+                    handleDeletePatient();
                     break;
                 case "8":
-                    handleManualCompletion();
+                    handleAnalyticsReport();
                     break;
                 case "9":
+                    handleImportCSV();
+                    break;
+                case "10":
+                    handleExportCSV();
+                    break;
+                case "11":
+                    handleQueueSimulation();
+                    break;
+                case "12":
+                    handleManualCompletion();
+                    break;
+                case "13":
                     running = false;
                     System.out.println("\n[SYSTEM] Shutting down doctor threads gracefully...");
                     service.shutdown();
-                    System.out.println("[SYSTEM] MediQueue V1.0 terminated successfully.\n");
+                    System.out.println("[SYSTEM] MediQueue terminated successfully.\n");
                     System.exit(0);
                     break;
                 default:
-                    System.out.println("\n[ERROR] Invalid choice. Please enter a number between 1 and 9.");
+                    System.out.println("\n[ERROR] Invalid choice. Please enter a number between 1 and 13.");
             }
 
             try {
-                Thread.sleep(300);
-            } catch (InterruptedException ignored) {}
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
     }
 
     private void printBanner() {
         System.out.println();
         System.out.println("========================================================================");
-        System.out.println("     MediQueue V1.0 -- Hospital Emergency & Queue Management System     ");
-        System.out.println("                Prioritize Care. Optimize Queues.                       ");
+        System.out.println("       MediQueue -- Smart Hospital Emergency & Multi-Queue System       ");
+        System.out.println("                  Prioritize Care. Optimize Queues.                     ");
         System.out.println("========================================================================");
         System.out.println("Database Status : " + (dbConnected ? "CONNECTED (MySQL mediqueue_db)" : "OFFLINE (In-Memory Fallback Mode)"));
         System.out.println("Active Doctors  : Dr. Sharma (Doc 1), Dr. Verma (Doc 2), Dr. Patel (Doc 3)");
@@ -109,21 +127,28 @@ public class HospitalCLI {
 
     private void printMenu() {
         System.out.println("\n======================== MAIN MENU ========================");
-        System.out.println("  [1] Register New Patient");
-        System.out.println("  [2] View Waiting Queues and Summary");
-        System.out.println("  [3] View Live Doctor Status");
-        System.out.println("  [4] View All Patient Records and Treatment History");
-        System.out.println("  [5] Search Patient by Name or ID");
-        System.out.println("  [6] Export Patient Records to CSV");
-        System.out.println("  [7] Run Queue Simulation");
-        System.out.println("  [8] Complete Patient Treatment");
-        System.out.println("  [9] Exit Application");
+        System.out.println("  [1]  Register New Patient");
+        System.out.println("  [2]  View Waiting Queues and Summary");
+        System.out.println("  [3]  View Live Doctor Status");
+        System.out.println("  [4]  View All Patient Records and Treatment History");
+        System.out.println("  [5]  Search & Filter Patients");
+        System.out.println("  [6]  Edit Patient Record");
+        System.out.println("  [7]  Delete Patient Record");
+        System.out.println("  [8]  View Analytics & Stream Report");
+        System.out.println("  [9]  Import Patient Records from CSV");
+        System.out.println("  [10] Export Patient Records to CSV");
+        System.out.println("  [11] Run Queue Simulation");
+        System.out.println("  [12] Complete Patient Treatment");
+        System.out.println("  [13] Exit Application");
         System.out.println("===========================================================");
     }
 
     private void handleRegisterPatient() {
         System.out.println("\n--- [1] Register New Patient ---");
         try {
+            System.out.print("Enter Patient ID (press Enter for auto-ID): ");
+            String idText = scanner.nextLine().trim();
+
             System.out.print("Enter Patient Name: ");
             String name = scanner.nextLine().trim();
 
@@ -143,18 +168,18 @@ public class HospitalCLI {
             Urgency urgency;
             if ("1".equals(uChoice)) urgency = Urgency.EMERGENCY;
             else if ("2".equals(uChoice)) urgency = Urgency.PRIORITY;
-            else urgency = Urgency.NORMAL;
+            else if ("3".equals(uChoice)) urgency = Urgency.NORMAL;
+            else throw new InvalidPatientException("Invalid urgency choice '" + uChoice + "'. Select 1, 2, or 3.");
 
-            Patient p = service.registerPatient(name, age, symptoms, urgency);
+            Patient p = service.registerPatientWithOptionalId(idText, name, age, symptoms, urgency);
             System.out.println("\n[OK] Patient Registered Successfully!");
             System.out.println("     Patient ID : #" + p.getPatientId());
             System.out.println("     Name       : " + p.getName());
             System.out.println("     Urgency    : " + p.getUrgency());
             System.out.println("     Status     : " + p.getStatus().getDisplayName());
-            System.out.println("     Queue      : Enqueued into " + p.getUrgency() + " Queue.");
-            System.out.println("     Doctor     : Assigned to on-duty physician or queued for triage.\n");
+            System.out.println("     Queue      : Enqueued into " + p.getUrgency() + " Queue.\n");
 
-        } catch (InvalidPatientException e) {
+        } catch (InvalidPatientException | DuplicatePatientException e) {
             System.out.println("\n[VALIDATION ERROR] " + e.getMessage());
         } catch (SQLException e) {
             System.out.println("\n[DATABASE ERROR] " + e.getMessage());
@@ -195,11 +220,9 @@ public class HospitalCLI {
             }
             System.out.println("+-----+----------------------+-----+-------------+---------------+---------------------+\n");
         } else {
-            // No patients waiting in the queue buffer
             int busyDocs = service.getInTreatmentCount();
             if (busyDocs > 0) {
-                System.out.println("[NOTE] 0 patients waiting in queue.");
-                System.out.println("All active patients have been dispatched to doctors for treatment:");
+                System.out.println("[NOTE] 0 patients waiting in queue. Active doctors:");
                 for (Doctor d : service.getDoctors()) {
                     if (!d.isAvailable() && d.getCurrentPatient() != null) {
                         Patient cp = d.getCurrentPatient();
@@ -209,13 +232,9 @@ public class HospitalCLI {
                         System.out.println("  * " + d.getName() + " -> AVAILABLE (Idle)");
                     }
                 }
-                System.out.println("\n[FACILITY NOTICE] All 3 on-duty physicians are currently engaged with patients.");
-                System.out.println("Subsequent admissions are placed in their respective triage queues according to");
-                System.out.println("urgency (Emergency > Priority > Normal).\n");
+                System.out.println();
             } else {
-                System.out.println("[NOTE] The waiting queue is currently empty.");
-                System.out.println("All 3 doctors are AVAILABLE and waiting for patients.");
-                System.out.println("Register patients via Option 1, or run Option 7 to simulate an incoming patient load.\n");
+                System.out.println("[NOTE] The waiting queue is currently empty and all 3 doctors are AVAILABLE.\n");
             }
         }
     }
@@ -238,7 +257,6 @@ public class HospitalCLI {
         }
         System.out.println("+----+-------------------------+----------------------+------------------------------------+");
 
-        // Display recent activity logs from buffer
         List<String> recentLogs = service.getRecentActivityLogs(5);
         if (!recentLogs.isEmpty()) {
             System.out.println("\nRecent Activity Events:");
@@ -255,13 +273,154 @@ public class HospitalCLI {
         renderPatientTable(patients);
     }
 
-    private void handleSearch() {
-        System.out.println("\n--- [5] Search Patient Records ---");
-        System.out.print("Enter Patient Name or ID to search: ");
+    private void handleSearchAndFilter() {
+        System.out.println("\n--- [5] Search & Filter Patient Records ---");
+        System.out.print("Enter Name, ID, or Symptoms (blank for all): ");
         String q = scanner.nextLine().trim();
-        List<Patient> results = service.searchPatients(q);
-        System.out.println("\nSearch Results (" + results.size() + " matches):");
+
+        System.out.print("Filter Urgency [ALL / EMERGENCY / PRIORITY / NORMAL]: ");
+        String urgInput = scanner.nextLine().trim().toUpperCase();
+        Urgency urgFilter = null;
+        if (!urgInput.isEmpty() && !"ALL".equals(urgInput)) {
+            try {
+                urgFilter = Urgency.fromString(urgInput);
+            } catch (IllegalArgumentException e) {
+                System.out.println("[WARN] Unknown urgency filter, showing all urgencies.");
+            }
+        }
+
+        System.out.print("Filter Status [ALL / WAITING / IN_TREATMENT / COMPLETED]: ");
+        String stInput = scanner.nextLine().trim().toUpperCase();
+        PatientStatus statusFilter = null;
+        if (!stInput.isEmpty() && !"ALL".equals(stInput)) {
+            try {
+                statusFilter = PatientStatus.valueOf(stInput);
+            } catch (IllegalArgumentException e) {
+                System.out.println("[WARN] Unknown status filter, showing all statuses.");
+            }
+        }
+
+        List<Patient> results = service.searchAndFilterPatients(
+                q, urgFilter, statusFilter, AnalyticsService.SortOption.PRIORITY_FIFO);
+        System.out.println("\nFiltered Results (" + results.size() + " matches):");
         renderPatientTable(results);
+    }
+
+    private void handleEditPatient() {
+        System.out.println("\n--- [6] Edit Patient Record ---");
+        System.out.print("Enter Patient ID to edit: ");
+        int id;
+        try {
+            id = Integer.parseInt(scanner.nextLine().trim());
+        } catch (NumberFormatException e) {
+            System.out.println("[ERROR] Invalid numeric Patient ID.\n");
+            return;
+        }
+
+        Patient existing = service.getPatientById(id);
+        if (existing == null) {
+            System.out.println("[NOTICE] Patient #" + id + " was not found.\n");
+            return;
+        }
+        if (existing.getStatus() == PatientStatus.IN_TREATMENT) {
+            System.out.println("[BLOCKED] Patient #" + id + " is currently undergoing treatment and cannot be edited.\n");
+            return;
+        }
+
+        System.out.println("Editing Patient #" + id + " (press Enter to keep current value):");
+        System.out.print("Name [" + existing.getName() + "]: ");
+        String newName = scanner.nextLine().trim();
+        if (newName.isEmpty()) newName = existing.getName();
+
+        System.out.print("Age [" + existing.getAge() + "]: ");
+        String newAge = scanner.nextLine().trim();
+        if (newAge.isEmpty()) newAge = String.valueOf(existing.getAge());
+
+        System.out.print("Symptoms [" + existing.getSymptoms() + "]: ");
+        String newSymptoms = scanner.nextLine().trim();
+        if (newSymptoms.isEmpty()) newSymptoms = existing.getSymptoms();
+
+        System.out.print("Urgency [" + existing.getUrgency() + "] (EMERGENCY/PRIORITY/NORMAL): ");
+        String urgStr = scanner.nextLine().trim();
+        Urgency newUrgency = existing.getUrgency();
+        if (!urgStr.isEmpty()) {
+            try {
+                newUrgency = Urgency.fromString(urgStr);
+            } catch (IllegalArgumentException e) {
+                System.out.println("[ERROR] Invalid urgency category.\n");
+                return;
+            }
+        }
+
+        try {
+            Patient updated = service.editPatient(id, newName, newAge, newSymptoms, newUrgency);
+            System.out.println("[OK] Patient #" + updated.getPatientId() + " updated successfully.\n");
+        } catch (InvalidPatientException | PatientOperationException e) {
+            System.out.println("[ERROR] " + e.getMessage() + "\n");
+        } catch (SQLException e) {
+            System.out.println("[DATABASE ERROR] " + e.getMessage() + "\n");
+        }
+    }
+
+    private void handleDeletePatient() {
+        System.out.println("\n--- [7] Delete Patient Record ---");
+        System.out.print("Enter Patient ID to delete: ");
+        int id;
+        try {
+            id = Integer.parseInt(scanner.nextLine().trim());
+        } catch (NumberFormatException e) {
+            System.out.println("[ERROR] Invalid numeric Patient ID.\n");
+            return;
+        }
+
+        Patient existing = service.getPatientById(id);
+        if (existing == null) {
+            System.out.println("[NOTICE] Patient #" + id + " was not found.\n");
+            return;
+        }
+        if (existing.getStatus() == PatientStatus.IN_TREATMENT) {
+            System.out.println("[BLOCKED] Cannot delete Patient #" + id + " while undergoing treatment.\n");
+            return;
+        }
+
+        System.out.print("Confirm deletion of Patient #" + id + " (" + existing.getName() + ")? (Y/N): ");
+        String confirm = scanner.nextLine().trim();
+        if (!"Y".equalsIgnoreCase(confirm) && !"YES".equalsIgnoreCase(confirm)) {
+            System.out.println("[INFO] Deletion cancelled.\n");
+            return;
+        }
+
+        try {
+            service.deletePatient(id);
+            System.out.println("[OK] Patient #" + id + " deleted successfully.\n");
+        } catch (PatientOperationException e) {
+            System.out.println("[ERROR] " + e.getMessage() + "\n");
+        } catch (SQLException e) {
+            System.out.println("[DATABASE ERROR] " + e.getMessage() + "\n");
+        }
+    }
+
+    private void handleAnalyticsReport() {
+        System.out.println("\n--- [8] Stream API Analytics & Report ---");
+        PatientReport report = service.generateAnalyticsReport();
+        System.out.println(report.formatTextReport());
+        System.out.println();
+    }
+
+    private void handleImportCSV() {
+        System.out.println("\n--- [9] Import Patient Records from CSV ---");
+        System.out.print("Enter CSV file path (e.g., exports/sample.csv): ");
+        String path = scanner.nextLine().trim();
+        if (path.isEmpty()) {
+            System.out.println("[INFO] Import cancelled.\n");
+            return;
+        }
+        try {
+            CSVImportResult result = service.importPatientsFromCSV(new File(path));
+            System.out.println("\n" + result.formatSummary() + "\n");
+        } catch (IOException e) {
+            System.out.println("[ERROR] CSV import failed: " + e.getMessage() + "\n");
+        }
     }
 
     private void renderPatientTable(List<Patient> list) {
@@ -287,7 +446,7 @@ public class HospitalCLI {
     }
 
     private void handleExportCSV() {
-        System.out.println("\n--- [6] Export Patient Records to CSV ---");
+        System.out.println("\n--- [10] Export Patient Records to CSV ---");
         File dir = new File("exports");
         if (!dir.exists()) dir.mkdirs();
 
@@ -302,19 +461,13 @@ public class HospitalCLI {
         }
     }
 
-    /**
-     * Option 7: Queue Management Simulation
-     * Simulates an incoming patient surge across multiple triage categories.
-     * Engages available physicians and demonstrates priority-based queueing (Emergency > Priority > Normal).
-     * Seamlessly integrates with the manual treatment workflow without blocking.
-     */
     private void handleQueueSimulation() {
         System.out.println("\n========================================================================");
         System.out.println("             QUEUE MANAGEMENT SIMULATION: Patient Influx Load           ");
         System.out.println("========================================================================");
 
         try {
-            System.out.println("\n[SIMULATION START] Processing realistic multi-urgency patient admissions...");
+            System.out.println("\n[SIMULATION START] Processing multi-urgency patient admissions...");
 
             String[][] surgePatients = {
                 {"Rajesh Kumar", "52", "Acute Chest Tightness", "EMERGENCY"},
@@ -326,15 +479,10 @@ public class HospitalCLI {
             };
 
             for (String[] entry : surgePatients) {
-                String name = entry[0];
-                String age = entry[1];
-                String symptoms = entry[2];
-                Urgency urg = Urgency.valueOf(entry[3]);
-
-                Patient p = service.registerPatient(name, age, symptoms, urg);
-                System.out.printf("  * Registered: %-16s [Age: %2s] [%-9s] -> ID #%-3d\n",
+                Patient p = service.registerPatient(entry[0], entry[1], entry[2], Urgency.valueOf(entry[3]));
+                System.out.printf("  * Registered: %-16s [Age: %2d] [%-9s] -> ID #%-3d\n",
                         p.getName(), p.getAge(), p.getUrgency(), p.getPatientId());
-                Thread.sleep(200);
+                Thread.sleep(150);
             }
 
             System.out.println("\n[SIMULATION SUMMARY] Intake completed:");
@@ -342,27 +490,15 @@ public class HospitalCLI {
             System.out.println("  * Emergency Queue Waiting        : " + service.getEmergencyWaitingCount());
             System.out.println("  * Priority Queue Waiting         : " + service.getPriorityWaitingCount());
             System.out.println("  * Normal Queue Waiting           : " + service.getNormalWaitingCount());
-
-            List<Patient> waiting = service.getAllWaitingPatients();
-            if (!waiting.isEmpty()) {
-                Patient next = waiting.get(0);
-                System.out.println("\n  [TRIAGE STATUS] Next Patient in Line for Consultation: #"
-                        + next.getPatientId() + " " + next.getName() + " [" + next.getUrgency() + "]");
-            }
-
-            System.out.println("\n[NEXT STEP] Select Option [2] to inspect detailed waiting queues, or");
-            System.out.println("            Select Option [8] to complete a treatment and assign the next patient.\n");
+            System.out.println();
 
         } catch (Exception e) {
             System.out.println("[ERROR] Simulation execution error: " + e.getMessage());
         }
     }
 
-    /**
-     * Option 8: Complete Patient Treatment (Manual completion with confirmation)
-     */
     private void handleManualCompletion() {
-        System.out.println("\n--- [8] Complete Patient Treatment ---");
+        System.out.println("\n--- [12] Complete Patient Treatment ---");
 
         List<Doctor> doctors = service.getDoctors();
         boolean anyBusy = false;
@@ -378,7 +514,7 @@ public class HospitalCLI {
         }
 
         if (!anyBusy) {
-            System.out.println("\n[INFO] All doctors are currently available/idle. There are no active treatments to complete.\n");
+            System.out.println("\n[INFO] All doctors are currently available/idle.\n");
             return;
         }
 
@@ -422,8 +558,7 @@ public class HospitalCLI {
 
         String completedSummary = service.completeDoctorTreatmentManually(docId);
         if (completedSummary != null) {
-            System.out.println("\n[OK] Treatment completed successfully for Patient " + completedSummary + "!");
-            System.out.println("     " + selectedDoc.getName() + " is now AVAILABLE and automatically checks queues for next patient.\n");
+            System.out.println("\n[OK] Treatment completed successfully for Patient " + completedSummary + "!\n");
         } else {
             System.out.println("\n[NOTICE] Doctor " + docId + " was already completed or has no active patient.\n");
         }

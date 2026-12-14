@@ -1,4 +1,4 @@
-# MediQueue V1.0 — Architecture & Design
+# MediQueue — Architecture & Design
 
 ## 1. System Overview
 
@@ -139,5 +139,5 @@ All modifications to `emergencyQueue`, `priorityQueue`, and `normalQueue` are wr
 - When `registerPatient()` enqueues a new patient, `notifyAll()` wakes all sleeping doctor threads to compete fairly for the newly available task.
 
 ### C. Non-Locking Treatment Simulation
-- Once a doctor thread retrieves a patient, the queue lock is released immediately.
-- `Thread.sleep(10000)` simulates the medical treatment duration **outside** the synchronized block, allowing the remaining two doctors to process other patients concurrently.
+- Once a doctor thread retrieves a patient and atomically transitions status to `IN_TREATMENT`, the queue lock is released immediately.
+- `DoctorWorker` suspends on `manualCompletionLock.wait()` **outside** the queue lock with zero busy-waiting until the operator clicks **Complete** (or triggers CLI Option 12), which calls `notifyAll()`. This lets the other two doctors treat patients concurrently.

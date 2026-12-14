@@ -15,7 +15,7 @@ package mediqueue.model;
  * is in DoctorWorker (which implements Runnable). This keeps the
  * model layer separate from the threading layer.
  */
-public class Doctor extends Person {
+public class Doctor extends Person implements Identifiable {
 
     // Static field — shared across all Doctor instances
     private static int doctorCount = 0;
@@ -37,6 +37,11 @@ public class Doctor extends Person {
         this.doctorId = doctorCount;
         this.available = true;
         this.currentPatient = null;
+    }
+
+    @Override
+    public int getId() {
+        return doctorId;
     }
 
     // ===== Polymorphism — overriding the abstract method =====

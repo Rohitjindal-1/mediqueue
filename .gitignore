@@ -1,6 +1,7 @@
 # Compiled class files
 out/
 *.class
+sources.txt
 
 # IDE files
 .vscode/
@@ -12,18 +13,16 @@ out/
 Thumbs.db
 desktop.ini
 
-# MySQL Connector JAR (downloaded dependency)
+# MySQL Connector JAR (local dependency)
 lib/
 
-# Local configuration with real credentials
+# Local configuration with real credentials (NEVER commit)
 config.properties
 
 # Exported CSV files (patient data)
 exports/
 
-# Log files
+# Log & temporary files
 *.log
-
-# Temporary files
 *.tmp
 *.bak

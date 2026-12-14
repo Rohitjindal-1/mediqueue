@@ -16,7 +16,7 @@ import java.time.LocalDateTime;
  * 
  * The patientId is set after the database insert returns the auto-generated key.
  */
-public class Patient extends Person {
+public class Patient extends Person implements Identifiable, Comparable<Patient> {
 
     // ===== Private Fields =====
     private int patientId;                          // Set from DB auto-increment
@@ -65,6 +65,37 @@ public class Patient extends Person {
         this.registeredAt = registeredAt;
         this.treatmentStartedAt = treatmentStartedAt;
         this.treatmentCompletedAt = treatmentCompletedAt;
+    }
+
+    @Override
+    public int getId() {
+        return patientId;
+    }
+
+    /**
+     * Natural ordering for triage:
+     *   1. Urgency level (EMERGENCY < PRIORITY < NORMAL)
+     *   2. Registration timestamp (FIFO within the same urgency)
+     *   3. Patient ID tiebreaker
+     */
+    @Override
+    public int compareTo(Patient other) {
+        if (other == null) {
+            return -1;
+        }
+        int u1 = (this.urgency != null) ? this.urgency.getLevel() : Integer.MAX_VALUE;
+        int u2 = (other.urgency != null) ? other.urgency.getLevel() : Integer.MAX_VALUE;
+        int cmp = Integer.compare(u1, u2);
+        if (cmp != 0) {
+            return cmp;
+        }
+        if (this.registeredAt != null && other.registeredAt != null) {
+            cmp = this.registeredAt.compareTo(other.registeredAt);
+            if (cmp != 0) {
+                return cmp;
+            }
+        }
+        return Integer.compare(this.patientId, other.patientId);
     }
 
     // ===== Polymorphism — overriding the abstract method =====
